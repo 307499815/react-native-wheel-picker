@@ -1,175 +1,251 @@
-# React Native WheelPicker
+# React Native Wheel Picker
 
-跨平台单列滚轮。FlatList 原生滚动负责拖动、惯性与整项吸附，Reanimated 在 UI 线程跟踪位置和选中态，
-不自行模拟手势加速度，不使用平台原生 Picker。日期、时间及业务组合放在上层。
+`@lemonlet/react-native-wheel-picker` 是独立的 React Native 单列滚轮组件。
+使用 FlatList 原生滚动、惯性和整项吸附，支持循环、动态数据、自定义内容及选中/非选中样式。
+组件本身没有 Android/iOS 原生模块，使用 Reanimated 3 在 UI 线程跟踪位置和选中态。
 
-## 接入
+## 安装
 
-完整步骤见 [宿主接入指南](docs/integration.md)，包括依赖版本、Babel、原生重建及 Gradle 配置缓存兼容配置。
+本项目通过 Git URL 使用，不发布到 npm；`package.json` 设置了 `private: true`。
 
-运行时依赖 React Native ≥ 0.72、Reanimated 3.x（≥ 3.6）。
-需要在宿主中完成 Reanimated 的原生接入，并使用与 RN 版本兼容的版本。
-Reanimated 4 尚未列入支持范围。
-
-```js
-// babel.config.js：Reanimated 3 插件放在 plugins 最后。
-module.exports = {
-  presets: ['module:metro-react-native-babel-preset'], // 使用宿主原有 preset
-  plugins: ['react-native-reanimated/plugin'],
-};
+```sh
+yarn add '@lemonlet/react-native-wheel-picker@git+ssh://git@github.com/307499815/react-native-wheel-picker.git#main'
 ```
 
-滚轮不再依赖 Gesture Handler。原生列表启用 nestedScrollEnabled，
-放入同方向父 ScrollView 时仍需在设备上验证手势归属。
+项目中的依赖声明为：
+
+```json
+{
+  "dependencies": {
+    "@lemonlet/react-native-wheel-picker": "git+ssh://git@github.com/307499815/react-native-wheel-picker.git#main"
+  }
+}
+```
+
+安装时 `prepare` 自动生成 ES module、CommonJS 和类型声明，无需手动复制构建产物。
+建议在应用依赖中固定 Git commit，并提交应用锁文件，以便复现安装结果。
+
+运行时需要 React ≥18.2、React Native ≥0.72，以及与宿主 RN 版本匹配的 Reanimated 3（≥3.6 且 <4）。
+Reanimated 使用 peer dependency，由宿主共用一份；当前不支持 Reanimated 4。
+Babel、原生重建、Harmony 适配及 Gradle 配置缓存的完整步骤见 [接入指南](docs/integration.md)。
+
+## 基本用法
 
 ```tsx
 import React, {useState} from 'react';
-import WheelPicker from '@lemon/react-native-wheel-picker';
+import WheelPicker from '@lemonlet/react-native-wheel-picker';
 
 const hours = Array.from({length: 24}, (_, value) => ({
-  value, label: String(value).padStart(2, '0'),
+  value,
+  label: String(value).padStart(2, '0'),
 }));
 
-function HourPicker() {
+export default function HourPicker() {
   const [hour, setHour] = useState(8);
-  return <WheelPicker data={hours} value={hour}
-    onValueChange={setHour} loop accessibilityLabel="小时" />;
+
+  return (
+    <WheelPicker
+      data={hours}
+      value={hour}
+      onValueChange={setHour}
+      loop
+      accessibilityLabel="小时"
+    />
+  );
 }
 ```
 
-`lib` 提供 ES module、CommonJS 和类型声明，React Native 入口直接指向 `src`。
-宿主的 Babel 必须转换本库的 worklet，不能把它排除在编译之外。
+## Props
 
-## 选择与确认的契约
+以下是全部公开属性。`T` 为 `string | number`，`WheelItem<T>` 为 `{value: T; label: string}`。
 
-- `data` 为 `{value, label}[]`，value 是唯一的有限数字或字符串；支持 `0`、负数和字符串值。
-- 传 `value` 为受控模式；普通用户选择结束后，父组件在 `onValueChange` 中回传新值。
-  不传 `value` 为非受控模式，可传 `defaultValue`。不要在同一实例切换两种模式。
-- `onValueChanging(value, index)` 在滚动中通知最近项，可用于实时预览、触觉反馈或兼容旧组件的实时 change 契约。
-  `onValueChange(value, index)` 在用户操作完成吸附后通知，重复值去重。
-- 外部改值、数据更新不触发 `onValueChange`。父组件回传当前最近项，不会打断惯性。
-- 所有选择值通过 `onValueChange(value, index)` 回调传递，确认按钮使用业务已有状态。
-- 底层提供 `settle(): Promise<void>` 命令：在 UI 线程停止惯性/拖动、吸附并派发最后一次
-  `onValueChange`，Promise 只确认事件已送达，不返回选择值，也不是查询接口。
-- settle 是可选的主动停止命令，不是兼容迁移的必需步骤；既有业务和公共弹窗继续使用包装层传递的 change 状态。
-- 重复 settle 合并为一个进行中的命令；空数据直接完成，卸载/数据被替换会拒绝命令。
-  中断时应保持弹窗，不回退提交旧值。
+### 数据与事件
 
-## 动态数据与循环
+| 属性              | 类型                                | 默认值         | 说明                                                                      |
+| ----------------- | ----------------------------------- | -------------- | ------------------------------------------------------------------------- |
+| `data`            | `readonly WheelItem<T>[]`           | 必填           | 原始数据。value 必须是唯一字符串或有限数字，支持 0、负数和空字符串        |
+| `value`           | `T`                                 | 未设置         | 受控值，优先于 defaultValue；父组件通过回调更新它                         |
+| `defaultValue`    | `T`                                 | 第一项的 value | 非受控模式初始值，仅初始化时读取；value 已传入时不控制选择                |
+| `onValueChanging` | `(value: T, index: number) => void` | 未设置         | 拖动、惯性或内部选择滚动时，最近项变化即通知；index 始终是原始数组下标    |
+| `onValueChange`   | `(value: T, index: number) => void` | 未设置         | 停稳后通知，普通停稳事件对相同 value 去重；外部改值和数据更新不触发此回调 |
+| `loop`            | `boolean`                           | `false`        | 循环滚动；空数据和单项数据不循环                                          |
+| `enabled`         | `boolean`                           | `true`         | 是否允许滚动、点击和无障碍选择；空数据或单项数据不交互                    |
 
-`loop` 默认为 false。循环使用可重复取模的虚拟索引，不复制业务项对象；
-FlatList 只挂载窗口内的行。初始位置处于虚拟区间中间，接近边缘并停稳后才无动画重定位，
-不会在原生惯性途中修改 offset。返回的 index 始终是原始数组下标。空列表不交互，单项列表不循环。
+### 布局
 
-数据成员、顺序、循环模式或行高改变时，新运动表面直接初始化到合法选中项，
-不复用旧循环位置，也不执行过渡滚动。仅修改 label/文字样式不会重置运动。
-上层应将新 data 和修正后的 value 在同一次更新中传入。
-未找到 value 时保留此前下标并夹到有效范围；初次未找到时取第一项。
-底层不理解月份、闰年或日期范围。
+| 属性               | 类型                    | 默认值                             | 说明                                                                           |
+| ------------------ | ----------------------- | ---------------------------------- | ------------------------------------------------------------------------------ |
+| `width`            | `number` 或百分比字符串 | `120`                              | 根容器宽度，可被 style.width 覆盖                                              |
+| `height`           | `number`                | 实际 itemHeight × visibleItemCount | 可视高度，必须至少容纳一行；优先于 style.height 和 visibleItemCount 的高度计算 |
+| `itemHeight`       | `number`                | `40`                               | 请求行高，必须为正的有限数值；默认文字模式会按字体和系统缩放增加到足够高度     |
+| `visibleItemCount` | `number`                | `5`                                | 正奇数；仅在未设置 height 时参与计算可视高度                                   |
+| `style`            | `StyleProp<ViewStyle>`  | 未设置                             | 根容器样式。样式数组按 RN 规则后项覆盖前项；height 最终由组件计算后写入        |
 
-使用 FlatList 固定行高的 getItemLayout 和窗口虚拟化，行通过 memo 跳过无关渲染。
-不自行移动/缩放每一行；文字始终以实际字号渲染，避免纹理缩放造成模糊。
-默认文字和双层自定义内容的选中态在 UI 线程切换，只在选中索引变化时更新可见层。
-实时回调仍在最近项改变时派发，外部对预览值的回传不会重启动画或让此前排队的预览失效。
-与其他依赖 JS 渲染内容的虚拟列表一样，不应让 JS 长时间阻塞。
+根容器样式的应用顺序为：**默认根样式 → width → style → 实际 height**。
+因此 `style.width` 优先于 `width`，而 `style.height` 始终由 `height` 或计算高度覆盖。
+行高至少为 `itemHeight`，默认 Text 模式下的字体适配可以进一步增大它；显式 height 不会随之自动增大。
+使用自定义 renderItem 时，由调用方提供适合内容的行高。
 
-## 布局与字体
+选中区始终位于可视高度的几何中心。根 style 不建议添加 padding/border，以免改变内容坐标；
+外边框或额外内边距可以放在外层 View。同高多列应传入相同的 height，单位放在同行居中的容器里。
 
-| 属性 | 默认值 | 说明 |
-| --- | --- | --- |
-| `width` | 120 | 数字或百分比；也可以用 style 的 width/flex 适配布局 |
-| `itemHeight` | 40 | 行高；默认 Text 模式会按字体与系统缩放自动增加以避免裁切 |
-| `visibleItemCount` | 5 | 正奇数；未传 height 时决定总高度 |
-| `height` | 行高 × 可见项数 | 指定可视高度，至少容纳一行；选中区始终处于几何中心 |
-| `itemTextStyle` | — | 两种状态共用的文字样式，如 fontFamily、textAlign |
-| `unselectedItemTextStyle` | 18 号灰色 | 非选中文字的独立覆盖样式 |
-| `selectedItemTextStyle` | 20 号深色 | 选中文字的独立覆盖样式 |
-| `textProps` | — | 默认 Text 的属性，如 allowFontScaling、maxFontSizeMultiplier |
-| `showIndicator` | true | 是否显示选中区上下线 |
-| `indicatorColor` | #DDE4E9 | 两条分隔线的颜色 |
-| `indicatorThickness` | hairlineWidth | 分隔线粗细，允许 0 |
-| `indicatorStyle` | 灰色细线 | 修改线宽、颜色、背景与左右边距；中心位置和高度由组件控制 |
-| `deceleration` | Android: 0.992；其他: 0.9985 | 直接传给 FlatList.decelerationRate，默认延长脱手后的原生滑行；支持 'normal'、'fast' 或 (0, 1) 内数字 |
-| `disableIntervalMomentum` | false | FlatList 原生配置；默认允许一次甩动跨越多项 |
-| `initialNumToRender` | 可视行数 + 4 | FlatList 首批渲染数量 |
-| `maxToRenderPerBatch` | 可视行数 × 2 | FlatList 每批渲染数量 |
-| `windowSize` | 5 | FlatList 窗口大小，单位为视口高度 |
-| `updateCellsBatchingPeriod` | 16 | FlatList 补充行的批次间隔，毫秒 |
-| `enabled` | true | 是否允许操作 |
+### 文字与内容渲染
 
-外层 `style` 用于宽度、外边距、背景等；高度通过 `height` 设置。
-根容器不要添加 padding/border，这会破坏内容坐标系；装饰应加在外层包装 View。
-行高与文字行高是不同概念。不同列需要同一中心线时，为各列传相同的 `height`，
-单位/冒号放在 `alignItems: 'center'` 的同行容器中，无需平台偏移。
+| 属性                      | 类型                                                        | 默认值           | 说明                                                                            |
+| ------------------------- | ----------------------------------------------------------- | ---------------- | ------------------------------------------------------------------------------- |
+| `itemTextStyle`           | `StyleProp<TextStyle>`                                      | 未设置           | 两种状态共用的文字样式，优先于组件默认文字样式                                  |
+| `unselectedItemTextStyle` | `StyleProp<TextStyle>`                                      | 18 号、`#8D9499` | 非选中文字覆盖样式，优先于 itemTextStyle                                        |
+| `selectedItemTextStyle`   | `StyleProp<TextStyle>`                                      | 20 号、`#36454F` | 选中文字覆盖样式，优先于 itemTextStyle                                          |
+| `textProps`               | `Omit<TextProps, 'children' \| 'style' \| 'numberOfLines'>` | RN Text 默认行为 | 默认 Text 的其他属性，如 allowFontScaling、maxFontSizeMultiplier、ellipsizeMode |
+| `renderItem`              | `(info: WheelRenderItemInfo<T>) => ReactNode`               | 默认 Text        | 自定义普通内容；只传此项时，selected 变化会通过 React 更新内容                  |
+| `renderSelectedItem`      | `(info: WheelRenderItemInfo<T>) => ReactNode`               | 未设置           | 自定义选中层，与普通层互斥显示；两种 renderer 均未设置时使用默认 Text           |
 
-样式优先级为：组件默认值 → `itemTextStyle` → 对应状态的独立样式。
-选中与非选中分别支持字号、颜色、字体、字重、行高和文本对齐；默认 Text 填满行的内容宽度，
-因此 `textAlign: 'left'/'center'/'right'` 实际生效。单行显示，超长内容可用 `textProps.ellipsizeMode` 配置。
-`indicatorStyle` 可以进一步覆盖上下线各自的颜色/粗细、左右缩进、背景色及圆角，
-优先级高于 `indicatorColor` / `indicatorThickness`，但不能改变选中区的中心和行高。
+文字样式的应用顺序为：
+
+- 非选中：**默认文字样式 → itemTextStyle → unselectedItemTextStyle**。
+- 选中：**默认文字样式 → 默认选中样式 → itemTextStyle → selectedItemTextStyle**。
+
+例如，`itemTextStyle={{fontSize: 16}}` 会覆盖两种状态的默认字号；再设置
+`selectedItemTextStyle={{fontSize: 20}}` 后，非选中为 16，选中为 20。
+字号、颜色、字体、字重、行高和文本对齐均按此优先级处理，样式数组内部后项优先。
+默认 Text 为单行并填满内容宽度，`textProps` 不能覆盖 children、style 或 numberOfLines。
+
+自定义 renderer 收到的 `textStyle` 已按上述规则合并，但库不会把它自动应用到自定义内容。
+renderer 应自行传入该样式，并按需要接收字体缩放等配置；renderer 内追加的样式按其自身数组顺序覆盖。
+默认文字和双层自定义内容均按实际字号显示，不做文字缩放或透明度交叉叠加。
+
+### 选中区与分割线
+
+| 属性                 | 类型                   | 默认值                     | 说明                                                         |
+| -------------------- | ---------------------- | -------------------------- | ------------------------------------------------------------ |
+| `showIndicator`      | `boolean`              | `true`                     | 是否显示选中区装饰；false 时整个装饰不渲染，不影响文字选中态 |
+| `indicatorColor`     | `ColorValue`           | `#DDE4E9`                  | 上下分割线颜色，可被 indicatorStyle 的边框颜色覆盖           |
+| `indicatorThickness` | `number`               | `StyleSheet.hairlineWidth` | 上下分割线粗细，允许 0，可被 indicatorStyle 的边框粗细覆盖   |
+| `indicatorStyle`     | `StyleProp<ViewStyle>` | 未设置                     | 选中区装饰样式，可设置背景、边框、左右缩进和圆角             |
+
+装饰样式的应用顺序为：**默认装饰样式 → indicatorColor / indicatorThickness → indicatorStyle → 选中区 top / height**。
+所以 `indicatorStyle.borderTopColor`、`borderBottomColor` 等优先于 `indicatorColor`，
+`borderTopWidth`、`borderBottomWidth` 优先于 `indicatorThickness`；装饰的 `top` 和 `height` 始终由组件控制。
+`showIndicator={false}` 优先于所有装饰样式。
+
+### 滚动与虚拟化
+
+| 属性                        | 类型                           | 默认值                                    | 说明                                                                   |
+| --------------------------- | ------------------------------ | ----------------------------------------- | ---------------------------------------------------------------------- |
+| `deceleration`              | `'normal' \| 'fast' \| number` | Android `0.992`；其他 `0.9985`            | 直接传给 FlatList.decelerationRate；数字范围 (0, 1)，越接近 1 滑行越远 |
+| `disableIntervalMomentum`   | `boolean`                      | `false`                                   | FlatList 原生选项；false 允许一次甩动跨越多项                          |
+| `initialNumToRender`        | `number`                       | `ceil(实际 height / 实际 itemHeight) + 4` | FlatList 首批渲染数量                                                  |
+| `maxToRenderPerBatch`       | `number`                       | `ceil(实际 height / 实际 itemHeight) × 2` | FlatList 每批补充的行数                                                |
+| `windowSize`                | `number`                       | `5`                                       | FlatList 渲染窗口大小，单位为视口高度                                  |
+| `updateCellsBatchingPeriod` | `number`                       | `16`                                      | FlatList 补充行的批次间隔，单位为毫秒                                  |
+
+原生列表处理拖动、惯性和整项吸附。组件不自行计算滑行曲线，也不在正常原生惯性中强行重定位。
+循环使用虚拟索引映射原始数据，只挂载窗口内的行；接近虚拟区间边缘并停稳后才无动画重定位。
+
+### 无障碍与定位
+
+| 属性                 | 类型     | 默认值 | 说明                                                        |
+| -------------------- | -------- | ------ | ----------------------------------------------------------- |
+| `accessibilityLabel` | `string` | 未设置 | 滚轮的无障碍名称；组件提供递增/递减操作，网页支持上下方向键 |
+| `testID`             | `string` | 未设置 | 传给根容器的测试定位标识                                    |
+
+## Ref 方法
+
+`WheelPickerRef<T>` 提供可选的 `settle(): Promise<void>`：停止当前运动，停到最近行，并通过
+onValueChange 派发该项。Promise 仅表示通知已送达，不返回选择值；显式调用可再次通知相同的 value。
+并发调用合并为同一个请求，空数据直接完成；等待期间卸载或替换数据会拒绝请求。
+普通使用通过回调维护选择值，无需读取 ref。应用若使用该命令，应处理请求被数据更新中断的情况。
+
+## 动态数据
+
+数据成员、顺序、循环模式或实际行高改变时，滚动表面直接初始化到合法选中项，不执行过渡滚动。
+只改变 label 或文字样式不会重置位置，除非字体适配改变了实际行高。
+应在同一次更新中传入新 data 和对应 value；未找到 value 时保留此前下标并夹到有效范围。
+底层只处理单列数据，不理解日期、闰年、时区或业务权限。
+
+## 样式示例
 
 ```tsx
-<WheelPicker data={items} value={value} onValueChange={onChange}
-  indicatorColor="#DDE4E9" indicatorThickness={1}
-  itemTextStyle={{fontFamily: 'BT2-Regular', textAlign: 'center'}}
-  unselectedItemTextStyle={{fontSize: 16, color: '#8D9499', lineHeight: 24}}
-  selectedItemTextStyle={{fontSize: 18, color: '#56626A', lineHeight: 27}} />
+<WheelPicker
+  data={items}
+  value={value}
+  onValueChange={setValue}
+  height={220}
+  itemHeight={44}
+  itemTextStyle={{fontSize: 16, textAlign: 'center'}}
+  selectedItemTextStyle={{fontSize: 20, color: '#245A4A'}}
+  unselectedItemTextStyle={{color: '#8D9499'}}
+  indicatorColor="#DDE4E9"
+  indicatorThickness={1}
+  indicatorStyle={{
+    backgroundColor: '#F2F8F5',
+    borderTopColor: '#8FC7B0',
+    borderBottomColor: '#8FC7B0',
+    marginHorizontal: 4,
+    borderRadius: 6,
+  }}
+/>
 ```
 
-### 自定义渲染 / LemonText
+此例中字体为非选中 16、选中 20；分割线颜色由 indicatorStyle 覆盖 indicatorColor，粗细仍为 1。
 
-不传 `renderItem` 使用默认 Text；库不导入 LemonText。
+## 自定义渲染示例
 
 ```tsx
-function renderItem({item, selected, itemHeight, textStyle}) {
-  return <LemonText numberOfLines={1} style={textStyle}>{item.label}</LemonText>;
+import React, {useState} from 'react';
+import {StyleSheet, Text} from 'react-native';
+import WheelPicker, {
+  type WheelRenderItemInfo,
+} from '@lemonlet/react-native-wheel-picker';
+
+const items = [
+  {value: 'before', label: '提前'},
+  {value: 'after', label: '之后'},
+];
+
+function renderLabel({item, textStyle}: WheelRenderItemInfo<string>) {
+  return (
+    <Text numberOfLines={1} style={[styles.label, textStyle]}>
+      {item.label}
+    </Text>
+  );
 }
 
-<WheelPicker data={items} value={value} onValueChange={onChange}
-  renderItem={renderItem} renderSelectedItem={renderItem} itemHeight={44} height={220}
-  itemTextStyle={{fontFamily: 'BT2-Regular', fontSize: 16}}
-  selectedItemTextStyle={{fontSize: 20}} />
+export default function RelationPicker() {
+  const [value, setValue] = useState('before');
+
+  return (
+    <WheelPicker
+      data={items}
+      value={value}
+      onValueChange={setValue}
+      renderItem={renderLabel}
+      renderSelectedItem={renderLabel}
+      itemHeight={44}
+      itemTextStyle={{fontSize: 16}}
+      selectedItemTextStyle={{fontSize: 20}}
+    />
+  );
+}
+
+const styles = StyleSheet.create({
+  label: {width: '100%'},
+});
 ```
 
-参数包括 `item`、原始 `index`、`selected`、实际 `itemHeight` 和合并后的 `textStyle`。
-同时传入 `renderSelectedItem` 时，`renderItem` 绘制非选中层（selected=false），
-`renderSelectedItem` 绘制选中层（selected=true），两层在 UI 线程互斥显示，避免不同字号叠加产生重影。
-字号、颜色、字体、字重直接使用各状态的配置，不做字号插值、缩放或透明度交叉叠加。
-同一个渲染函数可以用于两层；不要在函数内执行副作用，两层都会挂载。
-只传 `renderItem` 保留原有单层行为，selected 变化时通过 React 更新；适合需要单份内容的自定义组件。
-组件负责外层动画和居中；自定义内容负责自己的字体适配，行高需要由上层根据适配结果提供。
-内容不要超过行高，不要在 renderItem 内执行副作用。图标/锁标记可以一起渲染，
-权限判断仍由业务处理。
+`WheelRenderItemInfo<T>` 包括 item、原始 index、selected、实际 itemHeight 和合并后的 textStyle。
+双层模式下，renderItem 收到 selected=false，renderSelectedItem 收到 selected=true；同一个函数可用于两层。
+两层都会挂载，renderer 不应执行副作用。只传 renderItem 时仅渲染一份内容，并接收当前 selected 状态。
 
-## Harmony 0.72 分支
-
-已检查的 LittleMonthCode-Harmony 使用 RN 0.72.5 / RNOH 0.72.108，尚未接入 Reanimated。
-官方文档为 RNOH 0.72 提供上游 Reanimated 3.6.0 + Harmony 适配包 ~3.6.5 的组合。
-本库只采用该代 API；实际集成还需要宿主的 Babel 插件、HAR/CMake/Package 注册，
-以及适配包的 harmony.alias 配置。已有 Gesture Handler 不能替代 Reanimated 原生接入。
-
-按 [Harmony 官方适配文档](https://gitee.com/react-native-oh-library/usage-docs/blob/master/zh-cn/react-native-reanimated.md)
-选择匹配的补丁版本并完成接入，不能直接安装 latest。
-Harmony 原生注册由宿主按适配说明完成，真机兼容仍需验收。
-
-## 开发与验证
-
-### 实现参考
-
-已检查 [@quidone/react-native-wheel-picker](https://github.com/quidone/react-native-wheel-picker/tree/254447c44a5447c38bfa322826d8cb695a206371) 的实现：
-普通版本使用原生 ScrollView，虚拟化版本使用 FlatList；滚动事件由 native driver 驱动动画，
-固定行高通过 getItemLayout 跳过逐项测量，行组件使用 memo，业务通知只在索引变化时发出。
-本库借鉴原生滚动与虚拟化的职责划分，使用 Reanimated 3 跟踪位置；不依赖该包，
-也不采用其逐项 rotateX/translateY 视觉变换，避免当前需求中的文字模糊。
+## 开发
 
 ```sh
-npm install
+npm ci
 npm run typecheck
 npm run build
-npm run example        # 浏览器中的 React Native Web 交互预览
+npm run example
 npm run example:build
 ```
 
-`example/App.tsx` 也可作为已接入依赖的原生宿主入口；网页预览不能替代原生手感验收。
-不包含单元测试。设备验收步骤见 [docs/verification.md](docs/verification.md)。
-该文件同时记录本次已完成的构建/网页检查及尚未执行的原生验收。
+网页示例用于功能预览，不能代替 iOS、Android 和 Harmony 的设备手感验证。
+完整示例见 [example/App.tsx](example/App.tsx)，验收步骤见 [验证说明](docs/verification.md)。
