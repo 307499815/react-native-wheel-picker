@@ -1,0 +1,21 @@
+# Dependencies and generated builds
+node_modules/
+lib/
+dist/
+coverage/
+.vite/
+*.tsbuildinfo
+*.tgz
+*.jsbundle
+
+# Local verification outputs
+/artifacts/
+
+# Local environment and logs
+.DS_Store
+.env
+.env.*
+!.env.example
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*

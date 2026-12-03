@@ -1,0 +1,414 @@
+import React, {forwardRef, memo, useCallback, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState} from 'react';
+import {FlatList, Platform, Pressable, StyleSheet, Text, View} from 'react-native';
+import type {AccessibilityActionEvent, ListRenderItemInfo, StyleProp, TextStyle} from 'react-native';
+import Animated, {runOnJS, runOnUI, scrollTo, useAnimatedReaction, useAnimatedRef, useAnimatedScrollHandler, useAnimatedStyle, useDerivedValue, useFrameCallback, useSharedValue} from 'react-native-reanimated';
+import type {SharedValue} from 'react-native-reanimated';
+import type {WheelItem, WheelPickerProps, WheelPickerRef, WheelValue} from './types';
+
+interface WheelProps<T extends WheelValue> extends WheelPickerProps<T> {
+  itemHeight: number;
+  height: number;
+  selectedIndex: number;
+  onChange: (item: WheelItem<T>, index: number) => void;
+}
+
+interface PendingSelection {
+  id: number;
+  promise: Promise<void>;
+  resolve: () => void;
+  reject: (reason: Error) => void;
+}
+
+function dataIndex(index: number, count: number) {
+  'worklet';
+  return count ? ((index % count) + count) % count : 0;
+}
+
+function rowIndex(y: number, itemHeight: number, total: number) {
+  'worklet';
+  return Math.max(0, Math.min(total - 1, Math.round(y / itemHeight)));
+}
+
+const SCROLL_IDLE_MS = 150;
+const MOMENTUM_IDLE_MS = 500;
+const DEFAULT_DECELERATION = Platform.OS === 'android' ? 0.992 : 0.9985;
+const keyExtractor = (index: number) => String(index);
+
+function Wheel<T extends WheelValue>(props: WheelProps<T>, ref: React.ForwardedRef<WheelPickerRef<T>>) {
+  const {data, itemHeight, height, selectedIndex, enabled = true} = props;
+  const count = data.length;
+  const loop = Boolean(props.loop && count > 1);
+  const interactive = enabled && count > 1;
+  // Virtual indices, not duplicated business items. Native views are still limited by FlatList's window.
+  const cycles = loop ? Math.max(5, Math.ceil(1000 / count) | 1) : 1;
+  const total = count * cycles;
+  const middle = loop ? Math.floor(cycles / 2) * count : 0;
+  const initialIndex = useRef(middle + selectedIndex).current;
+  const indices = useMemo(() => Array.from({length: total}, (_, index) => index), [total]);
+  const list = useAnimatedRef<FlatList<number>>();
+  const offset = useSharedValue(initialIndex * itemHeight);
+  const nearest = useDerivedValue(() => rowIndex(offset.value, itemHeight, total), [total, itemHeight]);
+  const ready = useSharedValue(false);
+  const moving = useSharedValue(false);
+  const momentum = useSharedValue(false);
+  const dragging = useSharedValue(false);
+  const touching = useSharedValue(false);
+  const blocked = useSharedValue(false);
+  const lastScrollTime = useSharedValue(0);
+  const revision = useSharedValue(0);
+  const [currentIndex, setCurrentIndex] = useState(selectedIndex);
+  const revisionRef = useRef(0);
+  const mounted = useRef(true);
+  const pending = useRef<PendingSelection | null>(null);
+  const nextRequest = useRef(0);
+  const lastNotified = useRef(data[selectedIndex]?.value);
+  const previewEchoes = useRef(new Set<number>());
+  const callbacks = useRef(props);
+  useLayoutEffect(() => {
+    callbacks.current = props;
+  });
+
+  const normalStyle = useMemo(() => [styles.text, props.itemTextStyle, props.unselectedItemTextStyle], [props.itemTextStyle, props.unselectedItemTextStyle]);
+  const selectedStyle = useMemo(() => [styles.text, styles.selectedText, props.itemTextStyle, props.selectedItemTextStyle], [props.itemTextStyle, props.selectedItemTextStyle]);
+
+  const publishSelection = useCallback((logicalIndex: number, eventRevision: number, requestId = 0) => {
+    if (!mounted.current) return;
+    const request = pending.current;
+    if (!requestId && request) return;
+    if (eventRevision !== revisionRef.current) {
+      if (requestId && request?.id === requestId) {
+        pending.current = null;
+        request.reject(new Error('WheelPicker: value changed while finishing selection.'));
+      }
+      return;
+    }
+    const index = dataIndex(logicalIndex, callbacks.current.data.length);
+    const item = callbacks.current.data[index];
+    setCurrentIndex(index);
+    previewEchoes.current.clear();
+    if (requestId && request?.id === requestId) {
+      pending.current = null;
+      try {
+        if (item) {
+          lastNotified.current = item.value;
+          callbacks.current.onChange(item, index);
+        }
+        request.resolve();
+      } catch (error) {
+        request.reject(error instanceof Error ? error : new Error(String(error)));
+      }
+      return;
+    }
+    if (item && lastNotified.current !== item.value) {
+      lastNotified.current = item.value;
+      callbacks.current.onChange(item, index);
+    }
+  }, []);
+
+  const previewSelection = useCallback((logicalIndex: number, eventRevision: number) => {
+    if (!mounted.current || eventRevision !== revisionRef.current) return;
+    const index = dataIndex(logicalIndex, callbacks.current.data.length);
+    const item = callbacks.current.data[index];
+    if (item) {
+      previewEchoes.current.add(index);
+      callbacks.current.onValueChanging?.(item.value, index);
+    }
+  }, []);
+
+  // Reanimated 3's web scrollTo expects a ScrollView ref; FlatList exposes scrollToOffset instead.
+  const scrollOnWeb = useCallback((y: number, animated: boolean) => {
+    list.current?.scrollToOffset({offset: y, animated});
+  }, [list]);
+  const moveTo = useCallback((y: number, animated: boolean) => {
+    'worklet';
+    if (!ready.value) return;
+    if (Platform.OS === 'web') {
+      runOnJS(scrollOnWeb)(y, animated);
+    } else {
+      scrollTo(list, 0, y, animated);
+    }
+  }, [list, ready, scrollOnWeb]);
+
+  const finishScroll = useCallback(() => {
+    'worklet';
+    if (!moving.value || dragging.value || touching.value || blocked.value) return;
+    const logicalIndex = rowIndex(offset.value, itemHeight, total);
+    const y = logicalIndex * itemHeight;
+    // Native snapToInterval owns alignment. Idle detection must not issue a native scroll command
+    // that could interrupt a fling; only web needs this alignment fallback.
+    if (Platform.OS === 'web' && Math.abs(offset.value - y) > 0.5) {
+      lastScrollTime.value = Date.now();
+      moveTo(y, true);
+      return;
+    }
+    moving.value = false;
+    momentum.value = false;
+    runOnJS(publishSelection)(logicalIndex, revision.value);
+    // Rebase only near the finite virtual range's edges, and only after native momentum has stopped.
+    if (loop && (logicalIndex < count || logicalIndex >= total - count)) {
+      const next = (middle + dataIndex(logicalIndex, count)) * itemHeight;
+      offset.value = next;
+      moveTo(next, false);
+    }
+  }, [moving, momentum, dragging, touching, blocked, itemHeight, offset, lastScrollTime, moveTo, publishSelection, revision, loop, count, total, middle]);
+
+  useAnimatedReaction(
+    () => nearest.value,
+    (index, previous) => {
+      if (index !== previous && moving.value && !blocked.value) {
+        runOnJS(previewSelection)(index, revision.value);
+      }
+    },
+    [previewSelection],
+  );
+
+  const scrollHandler = useAnimatedScrollHandler({
+    onScroll: event => {
+      const y = event.contentOffset.y;
+      lastScrollTime.value = Date.now();
+      if (blocked.value) {
+        if (Math.abs(y - offset.value) > 0.5) moveTo(offset.value, false);
+        return;
+      }
+      if (Platform.OS === 'web' && ready.value && Math.abs(y - offset.value) > 0.5) moving.value = true;
+      offset.value = y;
+    },
+    onBeginDrag: () => {
+      blocked.value = false;
+      momentum.value = false;
+      dragging.value = true;
+      moving.value = true;
+    },
+    onEndDrag: () => {
+      dragging.value = false;
+      lastScrollTime.value = Date.now();
+    },
+    onMomentumBegin: () => {
+      if (!blocked.value) {
+        momentum.value = true;
+        moving.value = true;
+      }
+    },
+    onMomentumEnd: () => {
+      momentum.value = false;
+      finishScroll();
+    },
+  }, [finishScroll, moveTo]);
+
+  // Android/Harmony may omit end events for animated scrollTo. Detect idle on the UI thread,
+  // without sending every scroll frame through JS or using JS to drive the native list.
+  useFrameCallback(useCallback(() => {
+    'worklet';
+    const idleMs = Date.now() - lastScrollTime.value;
+    const idleLimit = momentum.value ? MOMENTUM_IDLE_MS : SCROLL_IDLE_MS;
+    if (moving.value && !dragging.value && !touching.value && idleMs >= idleLimit) {
+      finishScroll();
+    }
+  }, [moving, momentum, dragging, touching, lastScrollTime, finishScroll]));
+
+  useLayoutEffect(() => {
+    lastNotified.current = data[selectedIndex]?.value;
+    if (previewEchoes.current.has(selectedIndex)) return;
+    previewEchoes.current.clear();
+    const nextRevision = ++revisionRef.current;
+    setCurrentIndex(selectedIndex);
+    runOnUI((index: number, commandRevision: number) => {
+      'worklet';
+      revision.value = commandRevision;
+      const current = rowIndex(offset.value, itemHeight, total);
+      if (dataIndex(current, count) === index) return;
+      const target = loop ? index + Math.round((current - index) / count) * count : index;
+      blocked.value = true;
+      dragging.value = false;
+      moving.value = false;
+      momentum.value = false;
+      offset.value = Math.max(0, Math.min(total - 1, target)) * itemHeight;
+      moveTo(offset.value, false);
+    })(selectedIndex, nextRevision);
+  }, [selectedIndex, count, loop, total, itemHeight, revision, offset, blocked, dragging, moving, momentum, moveTo]);
+
+  const stopOnNearest = useCallback((requestId = 0) => {
+    'worklet';
+    blocked.value = true;
+    moving.value = false;
+    momentum.value = false;
+    dragging.value = false;
+    const target = rowIndex(offset.value, itemHeight, total);
+    offset.value = target * itemHeight;
+    moveTo(offset.value, false);
+    runOnJS(publishSelection)(target, revision.value, requestId);
+  }, [blocked, moving, momentum, dragging, offset, itemHeight, total, moveTo, publishSelection, revision]);
+
+  useLayoutEffect(() => {
+    if (!enabled) runOnUI(stopOnNearest)();
+  }, [enabled, stopOnNearest]);
+
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      pending.current?.reject(new Error('WheelPicker: selection interrupted by unmount or data change.'));
+      pending.current = null;
+    };
+  }, []);
+
+  useImperativeHandle(ref, () => ({
+    settle() {
+      if (pending.current) return pending.current.promise;
+      if (!mounted.current) return Promise.reject(new Error('WheelPicker: picker is unmounted.'));
+      if (count === 0) return Promise.resolve();
+      const id = ++nextRequest.current;
+      let resolve!: PendingSelection['resolve'];
+      let reject!: PendingSelection['reject'];
+      const promise = new Promise<void>((onResolve, onReject) => {
+        resolve = onResolve;
+        reject = onReject;
+      });
+      pending.current = {id, promise, resolve, reject};
+      runOnUI(stopOnNearest)(id);
+      return promise;
+    },
+  }), [count, stopOnNearest]);
+
+  const onLayout = useCallback(() => {
+    runOnUI(() => {
+      'worklet';
+      if (!ready.value) {
+        ready.value = true;
+        moveTo(offset.value, false);
+      }
+    })();
+  }, [ready, moveTo, offset]);
+  const onTouchStart = useCallback(() => {
+    touching.value = true;
+    blocked.value = false;
+  }, [touching, blocked]);
+  const onTouchEnd = useCallback(() => {
+    touching.value = false;
+  }, [touching]);
+  const selectRow = useCallback((index: number) => {
+    if (!interactive) return;
+    runOnUI((target: number) => {
+      'worklet';
+      blocked.value = false;
+      moving.value = true;
+      momentum.value = false;
+      lastScrollTime.value = Date.now();
+      moveTo(target * itemHeight, true);
+    })(index);
+  }, [interactive, blocked, moving, momentum, lastScrollTime, moveTo, itemHeight]);
+  const step = useCallback((direction: number) => {
+    if (!interactive) return;
+    runOnUI((delta: number) => {
+      'worklet';
+      blocked.value = false;
+      moving.value = true;
+      momentum.value = false;
+      lastScrollTime.value = Date.now();
+      moveTo(Math.max(0, Math.min(total - 1, rowIndex(offset.value, itemHeight, total) + delta)) * itemHeight, true);
+    })(direction);
+  }, [interactive, blocked, moving, momentum, lastScrollTime, moveTo, total, offset, itemHeight]);
+  const onAccessibilityAction = useCallback((event: AccessibilityActionEvent) => {
+    if (event.nativeEvent.actionName === 'increment') step(1);
+    else if (event.nativeEvent.actionName === 'decrement') step(-1);
+  }, [step]);
+
+  const renderRow = useCallback(({item: logicalIndex}: ListRenderItemInfo<number>) => {
+    const index = dataIndex(logicalIndex, count);
+    return <WheelRow item={data[index]} index={index} logicalIndex={logicalIndex} itemHeight={itemHeight}
+      nearest={nearest} normalStyle={normalStyle} selectedStyle={selectedStyle} textProps={props.textProps}
+      renderItem={props.renderItem} renderSelectedItem={props.renderSelectedItem} enabled={interactive} onSelect={selectRow} />;
+  }, [count, data, itemHeight, nearest, normalStyle, selectedStyle, props.textProps, props.renderItem, props.renderSelectedItem, interactive, selectRow]);
+  const getItemLayout = useCallback((_: unknown, index: number) => ({length: itemHeight, offset: index * itemHeight, index}), [itemHeight]);
+  const contentStyle = useMemo(() => ({paddingVertical: (height - itemHeight) / 2}), [height, itemHeight]);
+  const visibleCount = Math.ceil(height / itemHeight);
+  const indicatorThickness = props.indicatorThickness ?? StyleSheet.hairlineWidth;
+  const webProps = Platform.OS === 'web' ? {
+    role: 'spinbutton' as const,
+    'aria-valuetext': data[currentIndex]?.label ?? '',
+    'aria-valuemin': 0,
+    'aria-valuemax': Math.max(0, count - 1),
+    'aria-valuenow': currentIndex,
+    onKeyDown: (event: {key: string; preventDefault(): void}) => {
+      if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+        event.preventDefault();
+        step(event.key === 'ArrowUp' ? -1 : 1);
+      }
+    },
+  } : {};
+  const webListProps = Platform.OS === 'web' ? {onWheel: () => {
+    blocked.value = false;
+    moving.value = true;
+    lastScrollTime.value = Date.now();
+  }} : {};
+
+  return <View {...webProps} testID={props.testID} style={[styles.wheel, {width: props.width ?? 120}, props.style, {height}]}
+    accessible focusable={enabled} accessibilityRole="adjustable" accessibilityLabel={props.accessibilityLabel}
+    accessibilityState={{disabled: !interactive}} accessibilityValue={{text: data[currentIndex]?.label ?? '', min: 0, max: Math.max(0, count - 1), now: currentIndex}}
+    accessibilityActions={[{name: 'increment'}, {name: 'decrement'}]} onAccessibilityAction={onAccessibilityAction}>
+    {props.showIndicator !== false && <View pointerEvents="none" style={[styles.indicator,
+      {borderColor: props.indicatorColor ?? '#DDE4E9', borderTopWidth: indicatorThickness, borderBottomWidth: indicatorThickness},
+      props.indicatorStyle, {top: (height - itemHeight) / 2, height: itemHeight}]} />}
+    <Animated.FlatList {...webListProps} ref={list} data={indices} renderItem={renderRow} keyExtractor={keyExtractor}
+      getItemLayout={getItemLayout} initialScrollIndex={total ? initialIndex : undefined} contentContainerStyle={contentStyle}
+      style={styles.list} scrollEnabled={interactive} snapToInterval={itemHeight} snapToAlignment="start"
+      decelerationRate={props.deceleration ?? DEFAULT_DECELERATION} disableIntervalMomentum={props.disableIntervalMomentum ?? false}
+      showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false} scrollsToTop={false}
+      contentInsetAdjustmentBehavior="never" automaticallyAdjustContentInsets={false} nestedScrollEnabled
+      initialNumToRender={props.initialNumToRender ?? visibleCount + 4} maxToRenderPerBatch={props.maxToRenderPerBatch ?? visibleCount * 2}
+      windowSize={props.windowSize ?? 5} updateCellsBatchingPeriod={props.updateCellsBatchingPeriod ?? 16}
+      removeClippedSubviews={false} scrollEventThrottle={16} onScroll={scrollHandler} onLayout={onLayout}
+      onTouchStart={onTouchStart} onTouchEnd={onTouchEnd} onTouchCancel={onTouchEnd} />
+  </View>;
+}
+
+interface RowProps<T extends WheelValue> {
+  item: WheelItem<T>;
+  index: number;
+  logicalIndex: number;
+  itemHeight: number;
+  nearest: SharedValue<number>;
+  normalStyle: StyleProp<TextStyle>;
+  selectedStyle: StyleProp<TextStyle>;
+  textProps: WheelPickerProps<T>['textProps'];
+  renderItem: WheelPickerProps<T>['renderItem'];
+  renderSelectedItem: WheelPickerProps<T>['renderSelectedItem'];
+  enabled: boolean;
+  onSelect: (logicalIndex: number) => void;
+}
+
+function Row<T extends WheelValue>(props: RowProps<T>) {
+  const {item, index, logicalIndex, itemHeight, nearest, normalStyle, selectedStyle, renderItem, renderSelectedItem} = props;
+  const selected = useDerivedValue(() => nearest.value === logicalIndex, [logicalIndex]);
+  const singleRenderer = Boolean(renderItem && !renderSelectedItem);
+  const [isSelected, setSelected] = useState(false);
+  useAnimatedReaction(() => singleRenderer && selected.value, (next, previous) => {
+    if (singleRenderer && next !== previous) runOnJS(setSelected)(next);
+  }, [singleRenderer]);
+  const normalAppearance = useAnimatedStyle(() => ({opacity: selected.value ? 0 : 1}));
+  const selectedAppearance = useAnimatedStyle(() => ({opacity: selected.value ? 1 : 0}));
+  return <Pressable style={[styles.row, {height: itemHeight}]} disabled={!props.enabled} accessible={false} onPress={() => props.onSelect(logicalIndex)}>
+    {singleRenderer && renderItem ? renderItem({item, index, selected: isSelected, itemHeight, textStyle: isSelected ? selectedStyle : normalStyle}) : <>
+      <Animated.View style={[styles.textLayer, normalAppearance]}>
+        {renderItem ? renderItem({item, index, selected: false, itemHeight, textStyle: normalStyle}) : <Text {...props.textProps} numberOfLines={1} style={[styles.defaultText, normalStyle]}>{item.label}</Text>}
+      </Animated.View>
+      <Animated.View style={[styles.textLayer, selectedAppearance]}>
+        {renderSelectedItem ? renderSelectedItem({item, index, selected: true, itemHeight, textStyle: selectedStyle}) : <Text {...props.textProps} numberOfLines={1} style={[styles.defaultText, selectedStyle]}>{item.label}</Text>}
+      </Animated.View>
+    </>}
+  </Pressable>;
+}
+
+const WheelRow = memo(Row) as typeof Row;
+const styles = StyleSheet.create({
+  wheel: {overflow: 'hidden', position: 'relative'},
+  list: {width: '100%', height: '100%'},
+  row: {alignItems: 'center', justifyContent: 'center'},
+  textLayer: {...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 6},
+  text: {fontSize: 18, color: '#8D9499', textAlign: 'center', includeFontPadding: false, maxWidth: '100%'},
+  defaultText: {width: '100%'},
+  selectedText: {fontSize: 20, color: '#36454F'},
+  indicator: {position: 'absolute', left: 0, right: 0},
+});
+
+export default forwardRef(Wheel) as <T extends WheelValue>(props: WheelProps<T> & React.RefAttributes<WheelPickerRef<T>>) => React.ReactElement;
