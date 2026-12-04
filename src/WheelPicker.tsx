@@ -8,14 +8,14 @@ function WheelPicker<T extends WheelValue>(props: WheelPickerProps<T>, ref: Reac
   const [internalValue, setInternalValue] = useState(defaultValue ?? value ?? data[0]?.value);
   const previousIndex = useRef(0);
   const {fontScale} = useWindowDimensions();
-  const normalStyle = StyleSheet.flatten([{fontSize: 18}, props.itemTextStyle, props.unselectedItemTextStyle]);
-  const selectedStyle = StyleSheet.flatten([{fontSize: 20}, props.itemTextStyle, props.selectedItemTextStyle]);
+  const normalStyle = StyleSheet.flatten([{fontSize: 14}, props.itemTextStyle, props.unselectedItemTextStyle]);
+  const selectedStyle = StyleSheet.flatten([{fontSize: 16}, props.itemTextStyle, props.selectedItemTextStyle]);
   let textScale = textProps?.allowFontScaling === false ? 1 : fontScale;
   if (textProps?.maxFontSizeMultiplier && textProps.maxFontSizeMultiplier >= 1) {
     textScale = Math.min(textScale, textProps.maxFontSizeMultiplier);
   }
-  const normalLineHeight = normalStyle.lineHeight ?? (normalStyle.fontSize ?? 18) * 1.4;
-  const selectedLineHeight = selectedStyle.lineHeight ?? (selectedStyle.fontSize ?? 20) * 1.4;
+  const normalLineHeight = normalStyle.lineHeight ?? (normalStyle.fontSize ?? 14) * 1.4;
+  const selectedLineHeight = selectedStyle.lineHeight ?? (selectedStyle.fontSize ?? 16) * 1.4;
   // A custom renderer owns its typography; the caller supplies a suitable itemHeight.
   const minimumHeight = props.renderItem ? 0 : Math.ceil(Math.max(normalLineHeight, selectedLineHeight) * textScale + 8);
   const itemHeight = Math.max(props.itemHeight ?? 40, minimumHeight);

@@ -417,7 +417,7 @@ function Wheel<T extends WheelValue>(props: WheelProps<T>, ref: React.ForwardedR
   const contentStyle = useMemo(() => ({paddingVertical: padding}), [padding]);
   const visibleCount = Math.ceil(height / itemHeight);
   const initialRenderCount = Math.max(Math.ceil(padding / itemHeight) * 2 + 1, props.initialNumToRender ?? visibleCount + 4);
-  const indicatorThickness = props.indicatorThickness ?? StyleSheet.hairlineWidth;
+  const indicatorThickness = props.indicatorThickness ?? 1;
   const webProps = Platform.OS === 'web' ? {
     role: 'spinbutton' as const,
     'aria-valuetext': data[currentIndex]?.label ?? '',
@@ -445,7 +445,7 @@ function Wheel<T extends WheelValue>(props: WheelProps<T>, ref: React.ForwardedR
     accessibilityState={{disabled: !interactive}} accessibilityValue={{text: data[currentIndex]?.label ?? '', min: 0, max: Math.max(0, count - 1), now: currentIndex}}
     accessibilityActions={[{name: 'increment'}, {name: 'decrement'}]} onAccessibilityAction={onAccessibilityAction}>
     {props.showIndicator !== false && <View pointerEvents="none" style={[styles.indicator,
-      {borderColor: props.indicatorColor ?? '#DDE4E9', borderTopWidth: indicatorThickness, borderBottomWidth: indicatorThickness},
+      {borderColor: props.indicatorColor ?? '#EAEFF5', borderTopWidth: indicatorThickness, borderBottomWidth: indicatorThickness},
       props.indicatorStyle, {top: (height - itemHeight) / 2, height: itemHeight}]} />}
     <Animated.FlatList {...webListProps} ref={list} data={indices} renderItem={renderRow} keyExtractor={keyExtractor}
       getItemLayout={getItemLayout} initialScrollIndex={total ? Math.min(initialFirstIndex, total - 1) : undefined}
@@ -506,9 +506,9 @@ const styles = StyleSheet.create({
   list: {width: '100%', height: '100%'},
   row: {alignItems: 'center', justifyContent: 'center'},
   textLayer: {...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 6},
-  text: {fontSize: 18, color: '#8D9499', textAlign: 'center', includeFontPadding: false, maxWidth: '100%'},
+  text: {fontSize: 14, color: '#8691A7', fontWeight: 'normal', textAlign: 'center', includeFontPadding: false, maxWidth: '100%'},
   defaultText: {width: '100%'},
-  selectedText: {fontSize: 20, color: '#36454F'},
+  selectedText: {fontSize: 16, color: '#3C485B', fontWeight: '500'},
   indicator: {position: 'absolute', left: 0, right: 0},
 });
 

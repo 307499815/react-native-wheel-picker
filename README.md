@@ -96,8 +96,8 @@ export default function HourPicker() {
 | 属性                      | 类型                                                        | 默认值           | 说明                                                                            |
 | ------------------------- | ----------------------------------------------------------- | ---------------- | ------------------------------------------------------------------------------- |
 | `itemTextStyle`           | `StyleProp<TextStyle>`                                      | 未设置           | 两种状态共用的文字样式，优先于组件默认文字样式                                  |
-| `unselectedItemTextStyle` | `StyleProp<TextStyle>`                                      | 18 号、`#8D9499` | 非选中文字覆盖样式，优先于 itemTextStyle                                        |
-| `selectedItemTextStyle`   | `StyleProp<TextStyle>`                                      | 20 号、`#36454F` | 选中文字覆盖样式，优先于 itemTextStyle                                          |
+| `unselectedItemTextStyle` | `StyleProp<TextStyle>`                                      | 14 号、常规字重、`#8691A7` | 非选中文字覆盖样式，优先于 itemTextStyle                                        |
+| `selectedItemTextStyle`   | `StyleProp<TextStyle>`                                      | 16 号、中等字重、`#3C485B` | 选中文字覆盖样式，优先于 itemTextStyle                                          |
 | `textProps`               | `Omit<TextProps, 'children' \| 'style' \| 'numberOfLines'>` | RN Text 默认行为 | 默认 Text 的其他属性，如 allowFontScaling、maxFontSizeMultiplier、ellipsizeMode |
 | `renderItem`              | `(info: WheelRenderItemInfo<T>) => ReactNode`               | 默认 Text        | 自定义普通内容；只传此项时，selected 变化会通过 React 更新内容                  |
 | `renderSelectedItem`      | `(info: WheelRenderItemInfo<T>) => ReactNode`               | 未设置           | 自定义选中层，与普通层互斥显示；两种 renderer 均未设置时使用默认 Text           |
@@ -112,6 +112,8 @@ export default function HourPicker() {
 字号、颜色、字体、字重、行高和文本对齐均按此优先级处理，样式数组内部后项优先。
 默认 Text 为单行并填满内容宽度，`textProps` 不能覆盖 children、style 或 numberOfLines。
 
+如果通过 React Native 补丁或全局默认属性关闭了 `Text` 的 `allowFontScaling`，仍需显式传入 `textProps={{allowFontScaling: false}}`。组件无法读取全局设置，否则默认文字模式仍会按系统字号缩放计算最小行高，导致文字大小与行高不一致。使用自定义 `renderItem` 时，调用方负责提供与实际文本缩放方式匹配的 `itemHeight`。
+
 自定义 renderer 收到的 `textStyle` 已按上述规则合并，但库不会把它自动应用到自定义内容。
 renderer 应自行传入该样式，并按需要接收字体缩放等配置；renderer 内追加的样式按其自身数组顺序覆盖。
 默认文字和双层自定义内容均按实际字号显示，不做文字缩放或透明度交叉叠加。
@@ -121,8 +123,8 @@ renderer 应自行传入该样式，并按需要接收字体缩放等配置；re
 | 属性                 | 类型                   | 默认值                     | 说明                                                         |
 | -------------------- | ---------------------- | -------------------------- | ------------------------------------------------------------ |
 | `showIndicator`      | `boolean`              | `true`                     | 是否显示选中区装饰；false 时整个装饰不渲染，不影响文字选中态 |
-| `indicatorColor`     | `ColorValue`           | `#DDE4E9`                  | 上下分割线颜色，可被 indicatorStyle 的边框颜色覆盖           |
-| `indicatorThickness` | `number`               | `StyleSheet.hairlineWidth` | 上下分割线粗细，允许 0，可被 indicatorStyle 的边框粗细覆盖   |
+| `indicatorColor`     | `ColorValue`           | `#EAEFF5`                  | 上下分割线颜色，可被 indicatorStyle 的边框颜色覆盖           |
+| `indicatorThickness` | `number`               | `1` | 上下分割线粗细，允许 0，可被 indicatorStyle 的边框粗细覆盖   |
 | `indicatorStyle`     | `StyleProp<ViewStyle>` | 未设置                     | 选中区装饰样式，可设置背景、边框、左右缩进和圆角             |
 
 装饰样式的应用顺序为：**默认装饰样式 → indicatorColor / indicatorThickness → indicatorStyle → 选中区 top / height**。
