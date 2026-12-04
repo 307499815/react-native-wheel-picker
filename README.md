@@ -136,13 +136,15 @@ renderer 应自行传入该样式，并按需要接收字体缩放等配置；re
 | --------------------------- | ------------------------------ | ----------------------------------------- | ---------------------------------------------------------------------- |
 | `deceleration`              | `'normal' \| 'fast' \| number` | Android `0.992`；其他 `0.9985`            | 直接传给 FlatList.decelerationRate；数字范围 (0, 1)，越接近 1 滑行越远 |
 | `disableIntervalMomentum`   | `boolean`                      | `false`                                   | FlatList 原生选项；false 允许一次甩动跨越多项                          |
-| `initialNumToRender`        | `number`                       | `ceil(实际 height / 实际 itemHeight) + 4` | FlatList 首批渲染数量                                                  |
+| `initialNumToRender`        | `number`                       | `ceil(实际 height / 实际 itemHeight) + 4` | FlatList 首批渲染数量，至少覆盖完整可见区域                                                  |
 | `maxToRenderPerBatch`       | `number`                       | `ceil(实际 height / 实际 itemHeight) × 2` | FlatList 每批补充的行数                                                |
 | `windowSize`                | `number`                       | `5`                                       | FlatList 渲染窗口大小，单位为视口高度                                  |
 | `updateCellsBatchingPeriod` | `number`                       | `16`                                      | FlatList 补充行的批次间隔，单位为毫秒                                  |
 
 原生列表处理拖动、惯性和整项吸附。组件不自行计算滑行曲线，也不在正常原生惯性中强行重定位。
 循环使用虚拟索引映射原始数据，只挂载窗口内的行；接近虚拟区间边缘并停稳后才无动画重定位。
+首次渲染从选中项上方的可见行开始，并预设居中的滚动偏移；可见的上下行在首批一起挂载，
+避免渐显弹窗中先出现选中项、再补出上方选项。未通过渲染全部循环数据来换取首屏完整性。
 
 松手后，UI 线程联合检查接近行中心、低速和短时间内的累计位移，选项相对稳定即可派发
 `onValueChange`，不必等待最终动画结束。提前通知不停止惯性；`onMomentumScrollEnd`

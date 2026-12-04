@@ -1,6 +1,6 @@
 {
   "name": "@lemonlet/react-native-wheel-picker",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "description": "A customizable wheel picker with native FlatList scrolling for React Native and HarmonyOS.",
   "license": "MIT",
   "main": "lib/commonjs/index.js",

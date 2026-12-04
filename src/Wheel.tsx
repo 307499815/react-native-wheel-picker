@@ -46,6 +46,10 @@ function Wheel<T extends WheelValue>(props: WheelProps<T>, ref: React.ForwardedR
   const total = count * cycles;
   const middle = loop ? Math.floor(cycles / 2) * count : 0;
   const initialIndex = useRef(middle + selectedIndex).current;
+  const padding = (height - itemHeight) / 2;
+  const initialFirstIndex = useRef(Math.max(0, initialIndex - Math.ceil(padding / itemHeight))).current;
+  const initialContentOffset = useRef({x: 0, y: initialIndex * itemHeight}).current;
+  const initialPositioned = useRef(false);
   const indices = useMemo(() => Array.from({length: total}, (_, index) => index), [total]);
   const list = useAnimatedRef<FlatList<number>>();
   const offset = useSharedValue(initialIndex * itemHeight);
@@ -76,6 +80,10 @@ function Wheel<T extends WheelValue>(props: WheelProps<T>, ref: React.ForwardedR
   const configuration = useRef({dataKey, loop, itemHeight});
   const hasPreview = Boolean(props.onValueChanging);
   const callbacks = useRef(props);
+  useLayoutEffect(() => {
+    // Web applies contentOffset after layout; position the initial window before paint.
+    if (Platform.OS === 'web') list.current?.scrollToOffset({offset: initialContentOffset.y, animated: false});
+  }, [list, initialContentOffset]);
   useLayoutEffect(() => {
     callbacks.current = props;
   });
@@ -343,13 +351,19 @@ function Wheel<T extends WheelValue>(props: WheelProps<T>, ref: React.ForwardedR
   const onLayout = useCallback(() => {
     runOnUI(() => {
       'worklet';
-      if (!ready.value) {
-        ready.value = true;
-        moveTo(offset.value, false);
-      }
+      ready.value = true;
     })();
-  }, [ready, moveTo, offset]);
+  }, [ready]);
+  const onContentSizeChange = useCallback((width: number, contentHeight: number) => {
+    if (initialPositioned.current || !count || width <= 0 || contentHeight <= 0 || !list.current) return;
+    initialPositioned.current = true;
+    if (moving.value || dragging.value || touching.value) return;
+    // Older RN scrolls to initialScrollIndex even with contentOffset. Correct it in the
+    // same content-size callback, after FlatList's own command. Never repeat after interaction.
+    list.current.scrollToOffset({offset: offset.value, animated: false});
+  }, [count, list, offset, moving, dragging, touching]);
   const onTouchStart = useCallback(() => {
+    initialPositioned.current = true;
     touching.value = true;
     blocked.value = false;
     stableIndex.value = -1;
@@ -360,6 +374,7 @@ function Wheel<T extends WheelValue>(props: WheelProps<T>, ref: React.ForwardedR
   }, [touching]);
   const selectRow = useCallback((index: number) => {
     if (!interactive) return;
+    initialPositioned.current = true;
     runOnUI((target: number) => {
       'worklet';
       blocked.value = false;
@@ -373,6 +388,7 @@ function Wheel<T extends WheelValue>(props: WheelProps<T>, ref: React.ForwardedR
   }, [interactive, blocked, moving, momentum, stableIndex, commandedIndex, lastScrollTime, moveTo, itemHeight]);
   const step = useCallback((direction: number) => {
     if (!interactive) return;
+    initialPositioned.current = true;
     runOnUI((delta: number) => {
       'worklet';
       blocked.value = false;
@@ -393,12 +409,14 @@ function Wheel<T extends WheelValue>(props: WheelProps<T>, ref: React.ForwardedR
   const renderRow = useCallback(({item: logicalIndex}: ListRenderItemInfo<number>) => {
     const index = dataIndex(logicalIndex, count);
     return <WheelRow item={data[index]} index={index} logicalIndex={logicalIndex} itemHeight={itemHeight}
+      initialSelected={logicalIndex === initialIndex}
       nearest={nearest} normalStyle={normalStyle} selectedStyle={selectedStyle} textProps={props.textProps}
       renderItem={props.renderItem} renderSelectedItem={props.renderSelectedItem} enabled={interactive} onSelect={selectRow} />;
-  }, [count, data, itemHeight, nearest, normalStyle, selectedStyle, props.textProps, props.renderItem, props.renderSelectedItem, interactive, selectRow]);
+  }, [count, data, itemHeight, initialIndex, nearest, normalStyle, selectedStyle, props.textProps, props.renderItem, props.renderSelectedItem, interactive, selectRow]);
   const getItemLayout = useCallback((_: unknown, index: number) => ({length: itemHeight, offset: index * itemHeight, index}), [itemHeight]);
-  const contentStyle = useMemo(() => ({paddingVertical: (height - itemHeight) / 2}), [height, itemHeight]);
+  const contentStyle = useMemo(() => ({paddingVertical: padding}), [padding]);
   const visibleCount = Math.ceil(height / itemHeight);
+  const initialRenderCount = Math.max(Math.ceil(padding / itemHeight) * 2 + 1, props.initialNumToRender ?? visibleCount + 4);
   const indicatorThickness = props.indicatorThickness ?? StyleSheet.hairlineWidth;
   const webProps = Platform.OS === 'web' ? {
     role: 'spinbutton' as const,
@@ -414,6 +432,7 @@ function Wheel<T extends WheelValue>(props: WheelProps<T>, ref: React.ForwardedR
     },
   } : {};
   const webListProps = Platform.OS === 'web' ? {onWheel: () => {
+    initialPositioned.current = true;
     blocked.value = false;
     moving.value = true;
     stableIndex.value = -1;
@@ -429,14 +448,16 @@ function Wheel<T extends WheelValue>(props: WheelProps<T>, ref: React.ForwardedR
       {borderColor: props.indicatorColor ?? '#DDE4E9', borderTopWidth: indicatorThickness, borderBottomWidth: indicatorThickness},
       props.indicatorStyle, {top: (height - itemHeight) / 2, height: itemHeight}]} />}
     <Animated.FlatList {...webListProps} ref={list} data={indices} renderItem={renderRow} keyExtractor={keyExtractor}
-      getItemLayout={getItemLayout} initialScrollIndex={total ? Math.min(initialIndex, total - 1) : undefined} contentContainerStyle={contentStyle}
+      getItemLayout={getItemLayout} initialScrollIndex={total ? Math.min(initialFirstIndex, total - 1) : undefined}
+      contentOffset={initialContentOffset} contentContainerStyle={contentStyle}
       style={styles.list} scrollEnabled={interactive} snapToInterval={itemHeight} snapToAlignment="start"
       decelerationRate={props.deceleration ?? DEFAULT_DECELERATION} disableIntervalMomentum={props.disableIntervalMomentum ?? false}
       showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false} scrollsToTop={false}
       contentInsetAdjustmentBehavior="never" automaticallyAdjustContentInsets={false} nestedScrollEnabled
-      initialNumToRender={props.initialNumToRender ?? visibleCount + 4} maxToRenderPerBatch={props.maxToRenderPerBatch ?? visibleCount * 2}
+      initialNumToRender={initialRenderCount} maxToRenderPerBatch={props.maxToRenderPerBatch ?? visibleCount * 2}
       windowSize={props.windowSize ?? 5} updateCellsBatchingPeriod={props.updateCellsBatchingPeriod ?? 16}
       removeClippedSubviews={false} scrollEventThrottle={16} onScroll={scrollHandler} onLayout={onLayout}
+      onContentSizeChange={onContentSizeChange}
       onTouchStart={onTouchStart} onTouchEnd={onTouchEnd} onTouchCancel={onTouchEnd} />
   </View>;
 }
@@ -445,6 +466,7 @@ interface RowProps<T extends WheelValue> {
   item: WheelItem<T>;
   index: number;
   logicalIndex: number;
+  initialSelected: boolean;
   itemHeight: number;
   nearest: SharedValue<number>;
   normalStyle: StyleProp<TextStyle>;
@@ -460,7 +482,7 @@ function Row<T extends WheelValue>(props: RowProps<T>) {
   const {item, index, logicalIndex, itemHeight, nearest, normalStyle, selectedStyle, renderItem, renderSelectedItem} = props;
   const selected = useDerivedValue(() => nearest.value === logicalIndex, [logicalIndex]);
   const singleRenderer = Boolean(renderItem && !renderSelectedItem);
-  const [isSelected, setSelected] = useState(false);
+  const [isSelected, setSelected] = useState(props.initialSelected);
   useAnimatedReaction(() => singleRenderer && selected.value, (next, previous) => {
     if (singleRenderer && next !== previous) runOnJS(setSelected)(next);
   }, [singleRenderer]);
