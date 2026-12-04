@@ -1,12 +1,13 @@
 # Git 接入指南
 
 组件包名为 `@lemonlet/react-native-wheel-picker`，仅通过 Git URL 使用。
-`private: true` 防止误发布到 npm，不影响 Git 安装。
+`private: true` 防止误发布到 npm，不影响 Git 安装。仓库为 public，统一使用 HTTPS；
+安装不需要 SSH 密钥或 GitHub 登录，只需能够访问 GitHub 和构建依赖的 registry。
 
 ## 1. 安装组件与选择依赖版本
 
 ```sh
-yarn add '@lemonlet/react-native-wheel-picker@git+ssh://git@github.com/307499815/react-native-wheel-picker.git#main'
+yarn add '@lemonlet/react-native-wheel-picker@git+https://github.com/307499815/react-native-wheel-picker.git#main'
 ```
 
 也可以在应用 package.json 中声明依赖后执行包管理器安装：
@@ -14,14 +15,15 @@ yarn add '@lemonlet/react-native-wheel-picker@git+ssh://git@github.com/307499815
 ```json
 {
   "dependencies": {
-    "@lemonlet/react-native-wheel-picker": "git+ssh://git@github.com/307499815/react-native-wheel-picker.git#main"
+    "@lemonlet/react-native-wheel-picker": "git+https://github.com/307499815/react-native-wheel-picker.git#main"
   }
 }
 ```
 
 `#main` 用于跟随开发分支；需要可复现安装时换成指定 commit，并提交应用锁文件。
 更新分支依赖时需让包管理器重新解析 Git 引用；仅修改同一分支代码不会自动改变已有锁文件中的 commit。
-安装环境需要访问该 Git 仓库的权限，并应允许依赖安装脚本执行。
+应允许 Git 依赖的安装脚本执行，让 prepare 生成构建产物。
+两个应用需要复现同一版本时，使用相同的完整 commit SHA，而不是本地 tarball 或只修改分支名。
 
 本库的 prepare 脚本在 Git 安装阶段构建 lib，生成 CommonJS、ES module 和类型声明。
 构建产物不提交到 Git。安装时需要构建工具使用的开发依赖，因此首次安装可能比普通预构建包耗时更长。
@@ -31,23 +33,31 @@ Reanimated 通过 peerDependencies 声明，宿主与组件库应共用同一份
 
 | 依赖         | 范围       | 说明                       |
 | ------------ | ---------- | -------------------------- |
-| React        | ≥18.2      | 由宿主提供                 |
-| React Native | ≥0.72      | 由宿主提供                 |
-| Reanimated   | ≥3.6 且 <4 | 具体版本必须与宿主 RN 匹配 |
+| React        | ≥16.13.1   | 由宿主提供                 |
+| React Native | ≥0.63.5    | 由宿主提供                 |
+| Reanimated   | 2.17.x 或 ≥3.6 且 <4 | 具体版本必须与宿主 RN 匹配 |
 
-例如 RN 0.79 的宿主可使用已经验证过的 3.17.5：
+### 显式安装宿主的 Reanimated
 
-```sh
-yarn add react-native-reanimated@3.17.5
-```
+本库不会替宿主安装或选择动画原生模块。按 RN 版本选择对应的一项；已有兼容版本时保留原版本：
 
-RN 0.72 开发基线使用 3.6.0。其他 RN 版本按 [Reanimated 3 官方兼容表](https://docs.swmansion.com/react-native-reanimated/docs/3.x/guides/compatibility/)
-选择补丁版本，不能仅依据本库 peerDependencies 的宽泛范围判断原生兼容性。
-本库 devDependencies 中的 3.6.0 仅用于基线开发，不会替宿主决定 Reanimated 版本。
+| RN / React / 架构基线 | Reanimated | 安装命令 |
+| --- | --- | --- |
+| RN 0.63.5 / React 16.13.1 / Paper | 2.17.0 | `yarn add react-native-reanimated@2.17.0` |
+| RN 0.72 / React 18 | 3.6.0 | `yarn add react-native-reanimated@3.6.0` |
+| RN 0.79 / React 19 | 3.17.5 | `yarn add react-native-reanimated@3.17.5` |
+
+RN 0.63.5 保留旧架构、现有 JS 引擎和 Babel preset；2.17 保留旧动画 API，升级 1.x 后仍需原生重建。
+库产物采用经典 JSX 转换，避免 React 16.13 缺少 react/jsx-runtime 的问题。
+
+其他组合按 [Reanimated 2 官方兼容表](https://docs.swmansion.com/react-native-reanimated/docs/2.x/guide/compatibility/)
+或 [Reanimated 3 官方兼容表](https://docs.swmansion.com/react-native-reanimated/docs/3.x/guides/compatibility/)
+选择补丁版本，并区分 Paper/Fabric。上述版本是接入基线，不代表所有设备组合均已验收。
+本库 devDependencies 中的 3.6.0 仅用于开发，不会替宿主决定运行时版本；宿主与本库必须解析到同一份 React、RN 和 Reanimated。
 
 ## 2. Babel 插件
 
-在宿主现有 babel.config.js 的 plugins 最后加入 Reanimated 3 插件，保留已有 preset、别名和插件：
+在宿主现有 babel.config.js 的 plugins 最后加入 Reanimated 2/3 插件，保留已有 preset、别名和插件：
 
 ```js
 module.exports = {
@@ -69,12 +79,17 @@ yarn start --reset-cache
 本库 react-native 入口指向 src，宿主 Babel 必须处理其中的 worklet。
 组件库已为嵌套的 UI 帧回调声明 `'worklet'`；宿主不需要修改该实现。
 
-## 3. 原生重建
+## 3. Android / iOS 接入与原生重建
 
 本库没有独立 Android/iOS 原生模块。Reanimated 使用宿主原有的自动链接流程，
 首次安装或升级它后需重新构建原生 App，仅刷新 JS 不会更新原生模块。
 
-Android：
+### Android
+
+1. 在宿主安装上述匹配版本的 Reanimated。
+2. 保留 RN 自动链接，Babel 插件放最后；Reanimated 2.17 / 3 不需要手动注册包或添加过时的 getJSIModulePackage。
+3. 使用配置缓存的工程先按下一节检查 app/build.gradle 路径覆盖配置。
+4. 使用宿主现有 SDK、JDK、NDK/CMake 和构建变体重建，不要为滚轮顺带升级工具链。
 
 ```sh
 cd android
@@ -83,7 +98,7 @@ cd android
 
 任务名按宿主的构建变体替换。
 
-iOS：
+### iOS
 
 ```sh
 cd ios
@@ -106,7 +121,7 @@ Starting an external process 'node --print require.resolve(...)' during configur
 不符合 [Gradle 配置缓存对外部进程的要求](https://docs.gradle.org/current/userguide/configuration_cache_requirements.html#config_cache:requirements:external_processes)。
 清理缓存后重新配置仍会触发此错误。
 
-### 保留配置缓存
+### 使用新版 React Gradle 插件的工程（例如 RN 0.79）
 
 在宿主 android/app/build.gradle 中，应用 React 插件并完成现有 react 配置块后，添加：
 
@@ -118,6 +133,8 @@ ext.REACT_NATIVE_NODE_MODULES_DIR = extensions.getByName("react").reactNativeDir
 此配置使用 Reanimated 3 已有的路径覆盖接口，不需要修改 node_modules。
 显式读取扩展对象可以避开同名 react 属性，且不包含机器绝对路径。
 本库是纯 JS/TypeScript 项目，单独在本库新增 build.gradle 不会自动执行上述配置。
+此处需要修改的是宿主应用的 android/app/build.gradle；不修改 Reanimated 的 node_modules 文件，也不需要关闭配置缓存。
+清 Metro 缓存或删除 Gradle 缓存都不能消除配置阶段重新执行 Node 的根因。
 
 重复运行同一个构建命令，验证配置缓存保存与复用：
 
@@ -129,6 +146,18 @@ cd android
 
 检查 `BUILD SUCCESSFUL` 和后续构建的 `Configuration cache entry reused`。
 首次原生编译新增 CMake 配置文件时可能导致下一次缓存重建，生成物稳定后再检查复用。
+
+### 旧 RN 使用 react.gradle 的工程（例如 RN 0.63）
+
+旧工程没有新版 `react` 扩展，不使用上面的 `extensions.getByName("react")` 写法。
+Reanimated 2.17 在常规目录可直接找到 RN，未出现路径问题时无需新增配置。
+如目录布局特殊、确实需要显式覆盖，可以在应用 app/build.gradle 中声明：
+
+```groovy
+ext.REACT_NATIVE_NODE_MODULES_DIR = file("../../node_modules/react-native")
+```
+
+该相对路径以 android/app 为基准；monorepo 按实际目录调整。保留旧的 react.gradle 接入和现有架构。
 
 ### 临时绕过
 
@@ -150,6 +179,6 @@ Android 的 Gradle 路径配置不能替代 Harmony 原生接入；设备支持�
 
 ## 6. Reanimated 4
 
-当前包的 peerDependencies 限制为 Reanimated 3，尚未完成 4.x 适配及原生验证。
+当前包的 peerDependencies 允许 Reanimated 2.17.x 和指定范围的 3.x，尚未完成 4.x 适配及原生验证。
 Reanimated 4 要求新架构、react-native-worklets 和对应 Babel 插件；不能只更改安装版本替换本库的 3.x 依赖。
 后续增加 4.x 支持时，应同时验证类型、worklet 转换、原生构建、配置缓存和设备行为。

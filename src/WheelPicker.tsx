@@ -74,14 +74,11 @@ function WheelPicker<T extends WheelValue>(props: WheelPickerProps<T>, ref: Reac
     props.onValueChange?.(item.value, index);
   }
 
-  // Membership/order changes replace the motion surface atomically at its new value.
-  // No old loop offset or animation is reused against a different data set.
-  const surfaceKey = useMemo(() => JSON.stringify([loop, itemHeight, dataKey]), [loop, itemHeight, dataKey]);
   return (
     <Wheel
       {...props}
-      key={surfaceKey}
       ref={ref}
+      dataKey={dataKey}
       itemHeight={itemHeight}
       height={height}
       selectedIndex={selectedIndex}

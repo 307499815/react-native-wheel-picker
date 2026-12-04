@@ -6,6 +6,7 @@ import type {SharedValue} from 'react-native-reanimated';
 import type {WheelItem, WheelPickerProps, WheelPickerRef, WheelValue} from './types';
 
 interface WheelProps<T extends WheelValue> extends WheelPickerProps<T> {
+  dataKey: string;
   itemHeight: number;
   height: number;
   selectedIndex: number;
@@ -31,11 +32,12 @@ function rowIndex(y: number, itemHeight: number, total: number) {
 
 const SCROLL_IDLE_MS = 150;
 const MOMENTUM_IDLE_MS = 500;
+const SELECTION_STABLE_MS = 48;
 const DEFAULT_DECELERATION = Platform.OS === 'android' ? 0.992 : 0.9985;
 const keyExtractor = (index: number) => String(index);
 
 function Wheel<T extends WheelValue>(props: WheelProps<T>, ref: React.ForwardedRef<WheelPickerRef<T>>) {
-  const {data, itemHeight, height, selectedIndex, enabled = true} = props;
+  const {data, dataKey, itemHeight, height, selectedIndex, enabled = true} = props;
   const count = data.length;
   const loop = Boolean(props.loop && count > 1);
   const interactive = enabled && count > 1;
@@ -56,13 +58,23 @@ function Wheel<T extends WheelValue>(props: WheelProps<T>, ref: React.ForwardedR
   const blocked = useSharedValue(false);
   const lastScrollTime = useSharedValue(0);
   const revision = useSharedValue(0);
+  const distance = useSharedValue(0);
+  const speed = useSharedValue(0);
+  const stableIndex = useSharedValue(-1);
+  const stableSince = useSharedValue(0);
+  const stableDistance = useSharedValue(0);
+  const publishedIndex = useSharedValue(selectedIndex);
+  const commandedIndex = useSharedValue(-1);
   const [currentIndex, setCurrentIndex] = useState(selectedIndex);
   const revisionRef = useRef(0);
   const mounted = useRef(true);
   const pending = useRef<PendingSelection | null>(null);
   const nextRequest = useRef(0);
   const lastNotified = useRef(data[selectedIndex]?.value);
-  const previewEchoes = useRef(new Set<number>());
+  // Only the latest notification can be acknowledged. Older values are external overrides.
+  const selectionEcho = useRef<T>();
+  const configuration = useRef({dataKey, loop, itemHeight});
+  const hasPreview = Boolean(props.onValueChanging);
   const callbacks = useRef(props);
   useLayoutEffect(() => {
     callbacks.current = props;
@@ -74,6 +86,7 @@ function Wheel<T extends WheelValue>(props: WheelProps<T>, ref: React.ForwardedR
   const publishSelection = useCallback((logicalIndex: number, eventRevision: number, requestId = 0) => {
     if (!mounted.current) return;
     const request = pending.current;
+    if (requestId && request?.id !== requestId) return;
     if (!requestId && request) return;
     if (eventRevision !== revisionRef.current) {
       if (requestId && request?.id === requestId) {
@@ -85,12 +98,12 @@ function Wheel<T extends WheelValue>(props: WheelProps<T>, ref: React.ForwardedR
     const index = dataIndex(logicalIndex, callbacks.current.data.length);
     const item = callbacks.current.data[index];
     setCurrentIndex(index);
-    previewEchoes.current.clear();
     if (requestId && request?.id === requestId) {
       pending.current = null;
       try {
         if (item) {
           lastNotified.current = item.value;
+          selectionEcho.current = item.value;
           callbacks.current.onChange(item, index);
         }
         request.resolve();
@@ -101,6 +114,7 @@ function Wheel<T extends WheelValue>(props: WheelProps<T>, ref: React.ForwardedR
     }
     if (item && lastNotified.current !== item.value) {
       lastNotified.current = item.value;
+      selectionEcho.current = item.value;
       callbacks.current.onChange(item, index);
     }
   }, []);
@@ -110,7 +124,7 @@ function Wheel<T extends WheelValue>(props: WheelProps<T>, ref: React.ForwardedR
     const index = dataIndex(logicalIndex, callbacks.current.data.length);
     const item = callbacks.current.data[index];
     if (item) {
-      previewEchoes.current.add(index);
+      selectionEcho.current = item.value;
       callbacks.current.onValueChanging?.(item.value, index);
     }
   }, []);
@@ -143,6 +157,7 @@ function Wheel<T extends WheelValue>(props: WheelProps<T>, ref: React.ForwardedR
     }
     moving.value = false;
     momentum.value = false;
+    publishedIndex.value = dataIndex(logicalIndex, count);
     runOnJS(publishSelection)(logicalIndex, revision.value);
     // Rebase only near the finite virtual range's edges, and only after native momentum has stopped.
     if (loop && (logicalIndex < count || logicalIndex >= total - count)) {
@@ -150,27 +165,31 @@ function Wheel<T extends WheelValue>(props: WheelProps<T>, ref: React.ForwardedR
       offset.value = next;
       moveTo(next, false);
     }
-  }, [moving, momentum, dragging, touching, blocked, itemHeight, offset, lastScrollTime, moveTo, publishSelection, revision, loop, count, total, middle]);
+  }, [moving, momentum, dragging, touching, blocked, itemHeight, offset, lastScrollTime, moveTo, publishSelection, revision, publishedIndex, loop, count, total, middle]);
 
   useAnimatedReaction(
     () => nearest.value,
     (index, previous) => {
-      if (index !== previous && moving.value && !blocked.value) {
+      if (hasPreview && index !== previous && moving.value && !blocked.value) {
         runOnJS(previewSelection)(index, revision.value);
       }
     },
-    [previewSelection],
+    [hasPreview, previewSelection],
   );
 
   const scrollHandler = useAnimatedScrollHandler({
     onScroll: event => {
       const y = event.contentOffset.y;
-      lastScrollTime.value = Date.now();
+      const now = Date.now();
+      const elapsed = now - lastScrollTime.value;
+      if (elapsed > 0) speed.value = Math.abs(y - offset.value) * 1000 / elapsed;
+      lastScrollTime.value = now;
       if (blocked.value) {
         if (Math.abs(y - offset.value) > 0.5) moveTo(offset.value, false);
         return;
       }
       if (Platform.OS === 'web' && ready.value && Math.abs(y - offset.value) > 0.5) moving.value = true;
+      distance.value += Math.abs(y - offset.value);
       offset.value = y;
     },
     onBeginDrag: () => {
@@ -178,9 +197,15 @@ function Wheel<T extends WheelValue>(props: WheelProps<T>, ref: React.ForwardedR
       momentum.value = false;
       dragging.value = true;
       moving.value = true;
+      stableIndex.value = -1;
+      commandedIndex.value = -1;
     },
-    onEndDrag: () => {
+    onEndDrag: event => {
       dragging.value = false;
+      if (!blocked.value) {
+        distance.value += Math.abs(event.contentOffset.y - offset.value);
+        offset.value = event.contentOffset.y;
+      }
       lastScrollTime.value = Date.now();
     },
     onMomentumBegin: () => {
@@ -189,7 +214,10 @@ function Wheel<T extends WheelValue>(props: WheelProps<T>, ref: React.ForwardedR
         moving.value = true;
       }
     },
-    onMomentumEnd: () => {
+    onMomentumEnd: event => {
+      if (blocked.value || dragging.value || touching.value) return;
+      if (commandedIndex.value >= 0 && rowIndex(event.contentOffset.y, itemHeight, total) !== commandedIndex.value) return;
+      offset.value = event.contentOffset.y;
       momentum.value = false;
       finishScroll();
     },
@@ -197,35 +225,77 @@ function Wheel<T extends WheelValue>(props: WheelProps<T>, ref: React.ForwardedR
 
   // Android/Harmony may omit end events for animated scrollTo. Detect idle on the UI thread,
   // without sending every scroll frame through JS or using JS to drive the native list.
-  useFrameCallback(useCallback(() => {
+  useFrameCallback(useCallback(frame => {
     'worklet';
+    if (!ready.value || !moving.value || dragging.value || touching.value || blocked.value) {
+      stableIndex.value = -1;
+      return;
+    }
+    const logicalIndex = rowIndex(offset.value, itemHeight, total);
     const idleMs = Date.now() - lastScrollTime.value;
+    const lowSpeed = speed.value <= itemHeight * 2 || idleMs >= SCROLL_IDLE_MS;
+    const nearCenter = Math.abs(offset.value - logicalIndex * itemHeight) <= Math.min(1, itemHeight * 0.025);
+    const atTarget = commandedIndex.value < 0 || commandedIndex.value === logicalIndex;
+    // A displacement window measures low speed on every platform, including when native
+    // onScroll omits velocity. Accumulated travel also catches direction changes between frames.
+    const maxTravel = Math.max(0.25, itemHeight * 0.01);
+    if (!nearCenter || !atTarget || !lowSpeed || (frame.timeSincePreviousFrame !== null && frame.timeSincePreviousFrame > 64)) {
+      stableIndex.value = -1;
+    } else if (stableIndex.value !== logicalIndex || distance.value - stableDistance.value > maxTravel) {
+      stableIndex.value = logicalIndex;
+      stableSince.value = frame.timestamp;
+      stableDistance.value = distance.value;
+    } else if (frame.timestamp - stableSince.value >= SELECTION_STABLE_MS) {
+      const index = dataIndex(logicalIndex, count);
+      if (index !== publishedIndex.value) {
+        publishedIndex.value = index;
+        runOnJS(publishSelection)(logicalIndex, revision.value);
+      }
+    }
     const idleLimit = momentum.value ? MOMENTUM_IDLE_MS : SCROLL_IDLE_MS;
     if (moving.value && !dragging.value && !touching.value && idleMs >= idleLimit) {
       finishScroll();
     }
-  }, [moving, momentum, dragging, touching, lastScrollTime, finishScroll]));
+  }, [ready, moving, momentum, dragging, touching, blocked, stableIndex, stableSince, stableDistance, distance, speed, commandedIndex, offset, itemHeight, total, count, publishedIndex, publishSelection, revision, lastScrollTime, finishScroll]));
 
   useLayoutEffect(() => {
-    lastNotified.current = data[selectedIndex]?.value;
-    if (previewEchoes.current.has(selectedIndex)) return;
-    previewEchoes.current.clear();
+    const selectedValue = data[selectedIndex]?.value;
+    const previous = configuration.current;
+    const dataChanged = previous.dataKey !== dataKey || previous.loop !== loop || previous.itemHeight !== itemHeight;
+    configuration.current = {dataKey, loop, itemHeight};
+    if (!dataChanged && selectedValue !== undefined && selectionEcho.current === selectedValue) {
+      selectionEcho.current = undefined;
+      return;
+    }
+    lastNotified.current = selectedValue;
+    selectionEcho.current = undefined;
     const nextRevision = ++revisionRef.current;
+    if (pending.current) {
+      pending.current.reject(new Error('WheelPicker: value or data changed while finishing selection.'));
+      pending.current = null;
+    }
     setCurrentIndex(selectedIndex);
-    runOnUI((index: number, commandRevision: number) => {
+    runOnUI((index: number, commandRevision: number, rebase: boolean) => {
       'worklet';
       revision.value = commandRevision;
       const current = rowIndex(offset.value, itemHeight, total);
-      if (dataIndex(current, count) === index) return;
-      const target = loop ? index + Math.round((current - index) / count) * count : index;
+      let target = index;
+      if (loop) target = rebase ? middle + index : index + Math.round((current - index) / count) * count;
       blocked.value = true;
       dragging.value = false;
       moving.value = false;
       momentum.value = false;
-      offset.value = Math.max(0, Math.min(total - 1, target)) * itemHeight;
-      moveTo(offset.value, false);
-    })(selectedIndex, nextRevision);
-  }, [selectedIndex, count, loop, total, itemHeight, revision, offset, blocked, dragging, moving, momentum, moveTo]);
+      stableIndex.value = -1;
+      commandedIndex.value = -1;
+      publishedIndex.value = index;
+      distance.value = 0;
+      speed.value = 0;
+      const y = Math.max(0, Math.min(total - 1, target)) * itemHeight;
+      const needsMove = Math.abs(offset.value - y) > 0.01;
+      offset.value = y;
+      if (needsMove) moveTo(y, false);
+    })(selectedIndex, nextRevision, dataChanged);
+  }, [dataKey, selectedIndex, props.value, count, loop, total, middle, itemHeight, revision, offset, blocked, dragging, moving, momentum, stableIndex, commandedIndex, publishedIndex, distance, speed, moveTo]);
 
   const stopOnNearest = useCallback((requestId = 0) => {
     'worklet';
@@ -282,7 +352,9 @@ function Wheel<T extends WheelValue>(props: WheelProps<T>, ref: React.ForwardedR
   const onTouchStart = useCallback(() => {
     touching.value = true;
     blocked.value = false;
-  }, [touching, blocked]);
+    stableIndex.value = -1;
+    commandedIndex.value = -1;
+  }, [touching, blocked, stableIndex, commandedIndex]);
   const onTouchEnd = useCallback(() => {
     touching.value = false;
   }, [touching]);
@@ -293,10 +365,12 @@ function Wheel<T extends WheelValue>(props: WheelProps<T>, ref: React.ForwardedR
       blocked.value = false;
       moving.value = true;
       momentum.value = false;
+      stableIndex.value = -1;
+      commandedIndex.value = target;
       lastScrollTime.value = Date.now();
       moveTo(target * itemHeight, true);
     })(index);
-  }, [interactive, blocked, moving, momentum, lastScrollTime, moveTo, itemHeight]);
+  }, [interactive, blocked, moving, momentum, stableIndex, commandedIndex, lastScrollTime, moveTo, itemHeight]);
   const step = useCallback((direction: number) => {
     if (!interactive) return;
     runOnUI((delta: number) => {
@@ -304,10 +378,13 @@ function Wheel<T extends WheelValue>(props: WheelProps<T>, ref: React.ForwardedR
       blocked.value = false;
       moving.value = true;
       momentum.value = false;
+      stableIndex.value = -1;
+      const target = Math.max(0, Math.min(total - 1, rowIndex(offset.value, itemHeight, total) + delta));
+      commandedIndex.value = target;
       lastScrollTime.value = Date.now();
-      moveTo(Math.max(0, Math.min(total - 1, rowIndex(offset.value, itemHeight, total) + delta)) * itemHeight, true);
+      moveTo(target * itemHeight, true);
     })(direction);
-  }, [interactive, blocked, moving, momentum, lastScrollTime, moveTo, total, offset, itemHeight]);
+  }, [interactive, blocked, moving, momentum, stableIndex, commandedIndex, lastScrollTime, moveTo, total, offset, itemHeight]);
   const onAccessibilityAction = useCallback((event: AccessibilityActionEvent) => {
     if (event.nativeEvent.actionName === 'increment') step(1);
     else if (event.nativeEvent.actionName === 'decrement') step(-1);
@@ -339,6 +416,8 @@ function Wheel<T extends WheelValue>(props: WheelProps<T>, ref: React.ForwardedR
   const webListProps = Platform.OS === 'web' ? {onWheel: () => {
     blocked.value = false;
     moving.value = true;
+    stableIndex.value = -1;
+    commandedIndex.value = -1;
     lastScrollTime.value = Date.now();
   }} : {};
 
@@ -350,7 +429,7 @@ function Wheel<T extends WheelValue>(props: WheelProps<T>, ref: React.ForwardedR
       {borderColor: props.indicatorColor ?? '#DDE4E9', borderTopWidth: indicatorThickness, borderBottomWidth: indicatorThickness},
       props.indicatorStyle, {top: (height - itemHeight) / 2, height: itemHeight}]} />}
     <Animated.FlatList {...webListProps} ref={list} data={indices} renderItem={renderRow} keyExtractor={keyExtractor}
-      getItemLayout={getItemLayout} initialScrollIndex={total ? initialIndex : undefined} contentContainerStyle={contentStyle}
+      getItemLayout={getItemLayout} initialScrollIndex={total ? Math.min(initialIndex, total - 1) : undefined} contentContainerStyle={contentStyle}
       style={styles.list} scrollEnabled={interactive} snapToInterval={itemHeight} snapToAlignment="start"
       decelerationRate={props.deceleration ?? DEFAULT_DECELERATION} disableIntervalMomentum={props.disableIntervalMomentum ?? false}
       showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false} scrollsToTop={false}

@@ -31,9 +31,11 @@ export interface WheelPickerRef<T extends WheelValue = WheelValue> {
 
 export interface WheelPickerProps<T extends WheelValue = WheelValue> {
   data: readonly WheelItem<T>[];
-  /** Controlled value. Parent echoes onValueChange to retain a user selection. */
+  /** Controlled value, including programmatic updates after mount. Callback echoes preserve inertia. */
   value?: T;
+  /** Initial uncontrolled value; later changes do not reposition the picker. */
   defaultValue?: T;
+  /** Emitted once selection is stable after release; momentum end corrects only a different value. */
   onValueChange?: (value: T, index: number) => void;
   /** Preview only: emitted when the nearest row changes, including during inertia. */
   onValueChanging?: (value: T, index: number) => void;

@@ -226,7 +226,6 @@ export default function App() {
               ref={hourRef}
               data={hours}
               value={time.hour}
-              onValueChanging={(hour) => changeTime('hour', hour)}
               onValueChange={(hour) => changeTime('hour', hour)}
               loop={loop}
               width={96}

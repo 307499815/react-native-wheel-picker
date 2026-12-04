@@ -2,14 +2,14 @@
 
 `@lemonlet/react-native-wheel-picker` 是独立的 React Native 单列滚轮组件。
 使用 FlatList 原生滚动、惯性和整项吸附，支持循环、动态数据、自定义内容及选中/非选中样式。
-组件本身没有 Android/iOS 原生模块，使用 Reanimated 3 在 UI 线程跟踪位置和选中态。
+组件本身没有 Android/iOS 原生模块，使用 Reanimated 在 UI 线程跟踪位置和选中态。
 
 ## 安装
 
 本项目通过 Git URL 使用，不发布到 npm；`package.json` 设置了 `private: true`。
 
 ```sh
-yarn add '@lemonlet/react-native-wheel-picker@git+ssh://git@github.com/307499815/react-native-wheel-picker.git#main'
+yarn add '@lemonlet/react-native-wheel-picker@git+https://github.com/307499815/react-native-wheel-picker.git#main'
 ```
 
 项目中的依赖声明为：
@@ -17,7 +17,7 @@ yarn add '@lemonlet/react-native-wheel-picker@git+ssh://git@github.com/307499815
 ```json
 {
   "dependencies": {
-    "@lemonlet/react-native-wheel-picker": "git+ssh://git@github.com/307499815/react-native-wheel-picker.git#main"
+    "@lemonlet/react-native-wheel-picker": "git+https://github.com/307499815/react-native-wheel-picker.git#main"
   }
 }
 ```
@@ -25,9 +25,11 @@ yarn add '@lemonlet/react-native-wheel-picker@git+ssh://git@github.com/307499815
 安装时 `prepare` 自动生成 ES module、CommonJS 和类型声明，无需手动复制构建产物。
 建议在应用依赖中固定 Git commit，并提交应用锁文件，以便复现安装结果。
 
-运行时需要 React ≥18.2、React Native ≥0.72，以及与宿主 RN 版本匹配的 Reanimated 3（≥3.6 且 <4）。
-Reanimated 使用 peer dependency，由宿主共用一份；当前不支持 Reanimated 4。
+运行时需要 React ≥16.13.1、React Native ≥0.63.5，以及与宿主 RN 版本匹配的 Reanimated 2.17.x 或 Reanimated 3（≥3.6 且 <4）。
+Reanimated 使用 peer dependency，宿主需显式安装匹配版本并共用一份：RN 0.63.5 用 2.17.0，RN 0.72 用 3.6.0，RN 0.79 用 3.17.5。
+当前不支持 Reanimated 4。Android 开启 Gradle 配置缓存时还需按接入指南配置宿主 app/build.gradle 中的 RN 路径。
 Babel、原生重建、Harmony 适配及 Gradle 配置缓存的完整步骤见 [接入指南](docs/integration.md)。
+旧接口转换、布局优先级和跨版本迁移步骤见 [迁移方案](docs/migration.md)。
 
 ## 基本用法
 
@@ -64,10 +66,10 @@ export default function HourPicker() {
 | 属性              | 类型                                | 默认值         | 说明                                                                      |
 | ----------------- | ----------------------------------- | -------------- | ------------------------------------------------------------------------- |
 | `data`            | `readonly WheelItem<T>[]`           | 必填           | 原始数据。value 必须是唯一字符串或有限数字，支持 0、负数和空字符串        |
-| `value`           | `T`                                 | 未设置         | 受控值，优先于 defaultValue；父组件通过回调更新它                         |
+| `value`           | `T`                                 | 未设置         | 受控值，优先于 defaultValue；支持初始化后主动改值，回调后的值回传不打断惯性 |
 | `defaultValue`    | `T`                                 | 第一项的 value | 非受控模式初始值，仅初始化时读取；value 已传入时不控制选择                |
 | `onValueChanging` | `(value: T, index: number) => void` | 未设置         | 拖动、惯性或内部选择滚动时，最近项变化即通知；index 始终是原始数组下标    |
-| `onValueChange`   | `(value: T, index: number) => void` | 未设置         | 停稳后通知，普通停稳事件对相同 value 去重；外部改值和数据更新不触发此回调 |
+| `onValueChange`   | `(value: T, index: number) => void` | 未设置         | 松手后选项相对稳定即可通知，最终滚动结束按需纠正；相同 value 去重，外部改值和数据更新不触发 |
 | `loop`            | `boolean`                           | `false`        | 循环滚动；空数据和单项数据不循环                                          |
 | `enabled`         | `boolean`                           | `true`         | 是否允许滚动、点击和无障碍选择；空数据或单项数据不交互                    |
 
@@ -142,6 +144,12 @@ renderer 应自行传入该样式，并按需要接收字体缩放等配置；re
 原生列表处理拖动、惯性和整项吸附。组件不自行计算滑行曲线，也不在正常原生惯性中强行重定位。
 循环使用虚拟索引映射原始数据，只挂载窗口内的行；接近虚拟区间边缘并停稳后才无动画重定位。
 
+松手后，UI 线程联合检查接近行中心、低速和短时间内的累计位移，选项相对稳定即可派发
+`onValueChange`，不必等待最终动画结束。提前通知不停止惯性；`onMomentumScrollEnd`
+会校验最终位置，仅在值不同的时候补发通知，没有结束事件时仍有空闲检测兜底。
+重新触摸会重新开始稳定判定。业务通常只需订阅 `onValueChange`；`onValueChanging`
+供确实需要逐项预览的场景使用，未订阅时不会为这些预览跨线程派发 JS 回调。
+
 ### 无障碍与定位
 
 | 属性                 | 类型     | 默认值 | 说明                                                        |
@@ -158,10 +166,17 @@ onValueChange 派发该项。Promise 仅表示通知已送达，不返回选择�
 
 ## 动态数据
 
-数据成员、顺序、循环模式或实际行高改变时，滚动表面直接初始化到合法选中项，不执行过渡滚动。
+数据成员、顺序、循环模式或实际行高改变时，保留列表实例，无动画定位到合法选中项，
+并丢弃旧数据或旧定位指令尚未送达的选择回调。非循环模式下，有效选中项的下标和行高
+不变时保持原位；循环模式按新数据重新映射虚拟位置。
 只改变 label 或文字样式不会重置位置，除非字体适配改变了实际行高。
 应在同一次更新中传入新 data 和对应 value；未找到 value 时保留此前下标并夹到有效范围。
 底层只处理单列数据，不理解日期、闰年、时区或业务权限。
+
+初始化后修改选择应更新 `value`，例如表单重置、日期联动或异步加载后的赋值。
+外部主动改值会接管当前运动，无动画定位到目标项；回调后回传已通知的值则视为确认，
+保留原生惯性。`defaultValue` 后续变化不会触发定位。不要将较早回调的值延迟回写，
+覆盖已经更新的受控值。
 
 ## 样式示例
 
