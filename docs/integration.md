@@ -98,6 +98,75 @@ cd android
 
 任务名按宿主的构建变体替换。
 
+### RN 0.63.5 / Reanimated 2.17.0 启动闪退
+
+2026-12-05 在柠檬点点 Android Debug 接入中复现。宿主为 RN 0.63.5、React 16.13.1、
+Paper、Hermes、Reanimated 2.17.0，滚轮固定到 0.1.10 的提交
+`15f9e2340c0b2d07bf05a1d76c7671d3c5d66165`。设备为小米 2201122C、Android 15、arm64。
+
+#### 现象与定位
+
+Gradle 构建和 ADB 安装均成功，`am start -W` 返回 `Status: ok` 并进入 HomeActivity，
+随后在 JS 初始化时退出。崩溃日志显示 `mqt_js` 线程收到 `SIGABRT`，栈涉及 Hermes。
+完整 logcat 中，信号之前的直接错误为
+
+```text
+SoLoader: couldn't find DSO to load: libturbomodulejsijni.so
+libc: Fatal signal 6 (SIGABRT) ... (mqt_js)
+```
+
+使用宿主包名读取崩溃记录，并检查完整日志中信号之前的加载错误
+
+```sh
+adb logcat -b crash -d -v threadtime
+adb logcat -d -v threadtime > startup-logcat.txt
+rg 'turbomodulejsijni|SoLoader|Fatal signal' startup-logcat.txt
+```
+
+#### 原因与修复
+
+RN 0.63.5 的 `CallInvokerHolderImpl` 会通过 SoLoader 加载 `turbomodulejsijni`。
+Reanimated 2.17.0 的 `android/CMakeLists.txt` 已针对 RN minor < 64 构建同名兼容库，
+但其 `android/build.gradle` 的 `packagingOptions.excludes` 又将该库排除，导致 APK 缺少运行时所需文件。
+
+在宿主安装的 `node_modules/react-native-reanimated/android/build.gradle` 中，
+从 `packagingOptions.excludes` 移除下面这一项
+
+```diff
+                 "**/libreactnativejni.so",
+-                "**/libturbomodulejsijni.so",
+                 "**/libreact_nativemodule_core.so",
+```
+
+宿主使用 patch-package 时，执行以下命令生成补丁，并将生成的
+`patches/react-native-reanimated+2.17.0.patch` 一并提交到宿主仓库
+
+```sh
+yarn patch-package react-native-reanimated
+```
+
+确保宿主安装依赖后通过已有的 `postinstall` 执行 `patch-package`，使重新安装依赖后仍应用修复。
+此补丁适用于上述 RN 0.63.5 / Reanimated 2.17.0 组合。其他版本应先核对 RN 提供的原生库、
+Reanimated 的 CMake 条件和 APK 内容，再确定打包配置。
+
+#### 重建与验证
+
+使用宿主实际变体重建 APK，并检查每个目标 ABI 均包含该兼容库
+
+```sh
+cd android
+./gradlew :app:assembleDebug
+unzip -Z1 app/build/outputs/apk/debug/app-debug.apk | rg 'lib/[^/]+/libturbomodulejsijni\.so$'
+```
+
+本次 Debug APK 验证包含 `arm64-v8a` 与 `armeabi-v7a` 的该文件。
+覆盖安装后重新冷启动应用，观察至 JS 初始化和主页加载完成，再检查进程存活和当前进程日志。
+`am start -W` 成功仅说明 Activity 启动完成，仍需观察随后数秒内的运行状态。
+
+修复后在同一台小米手机上完成两次冷启动，日志确认 `Loaded: libturbomodulejsijni.so`，
+应用完成服务初始化并保持前台运行，观察期间未再出现同一崩溃。
+本次验证范围为 Android Debug，Release、iOS 和 Harmony 的运行情况需分别验证。
+
 ### iOS
 
 ```sh
