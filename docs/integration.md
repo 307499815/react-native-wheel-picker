@@ -177,6 +177,101 @@ pod install
 使用 Bundler 的项目沿用 `bundle exec pod install`。已启用新架构的项目沿用自身的 Pod 安装方式，
 不需要仅为接入滚轮切换架构。本库不依赖 Gesture Handler，无需新增 GestureHandlerRootView。
 
+#### RN 0.63.5 / Reanimated 2.17.0 自定义 iOS bridge
+
+柠檬点点使用 RN 0.63.5、React 16.13.1、Paper 和 Reanimated 2.17.0，iOS 的 JS 引擎为 JSC。
+滚轮版本为 0.1.10。升级 Reanimated 1.x 后，除安装 Pods、配置 Babel 插件和重建原生应用外，
+还需检查实际创建 `RCTBridge` 的 delegate。
+
+##### 识别启动异常
+
+本次接入中，Metro 正常返回 iOS bundle，应用进程存活，但停在启动图或空白页面。
+模拟器统一日志中的 JS 错误依次为
+
+```text
+[Reanimated] Couldn't determine the version of the native part of Reanimated.
+TypeError: undefined is not an object (evaluating 'this.InnerNativeModule.installCoreFunctions')
+Invariant Violation: "LemonDianDian" has not been registered.
+```
+
+第三条错误由前面的模块初始化失败引起，入口未执行到 `AppRegistry.registerComponent`。
+确认应用启动时，应同时检查 RN 日志和业务页面是否成功显示。
+只有一台模拟器启动时，可用以下方式读取 RN 专用日志。多台设备同时启动时，将 `booted` 替换为目标设备 ID
+
+```sh
+xcrun simctl spawn booted log show --last 10m --style compact \
+  --predicate 'process == "LemonDianDian" AND subsystem == "com.facebook.react.log"'
+```
+
+##### 在实际的 bridge delegate 中初始化 JSI
+
+点点由继承 `NSObject` 的 `ViewControllerManager` 创建 bridge
+
+```objc
+self.reactBridge = [[RCTBridge alloc] initWithDelegate:self launchOptions:self.launchOptions];
+```
+
+Reanimated 2.17.0 的自动接入通过 `UIResponder (Reanimated)` 分类实现 `RCTCxxBridgeDelegate`。
+这个自定义 `NSObject` delegate 没有继承该实现，RN 因而使用没有 Reanimated installer 的默认 JSC executor，
+JS 中的 `__reanimatedModuleProxy` 未建立。该版本的 `installTurboModule` 是空实现，无法在 JS 调用时补齐初始化。
+
+将实际的 delegate 实现文件改为 Objective-C++，例如 `ViewControllerManager.m` 改为
+`ViewControllerManager.mm`，并更新 Xcode 工程中的文件路径和 Sources 引用。加入以下接入代码，
+保留原来的 bridge 创建、`sourceURLForBridge:` 和业务协议
+
+```objc
+#import <React/RCTCxxBridgeDelegate.h>
+#import <React/JSCExecutorFactory.h>
+#import <RNReanimated/REAInitializer.h>
+
+@interface ViewControllerManager () <RCTCxxBridgeDelegate, AgreementViewControllerDelegate>
+// 保留宿主已有属性。
+@end
+
+@implementation ViewControllerManager
+// 保留宿主已有方法。
+
+- (std::unique_ptr<facebook::react::JSExecutorFactory>)jsExecutorFactoryForBridge:(RCTBridge *)bridge {
+  const auto installer = reanimated::REAJSIExecutorRuntimeInstaller(bridge, nullptr);
+  return std::make_unique<facebook::react::JSCExecutorFactory>(installer);
+}
+@end
+```
+
+`AgreementViewControllerDelegate` 是点点原有业务协议，其他宿主保留自己的协议。
+此示例对应点点当前的 JSC 引擎，其他引擎需使用宿主对应的 executor factory。
+如果宿主已有 runtime installer，应交给 `REAJSIExecutorRuntimeInstaller` 包装，以保留原有初始化逻辑。
+
+旧工程默认 C++ 标准可能无法编译 Reanimated/Folly 头文件和 `std::make_unique`。
+点点在 Xcode 的 Compile Sources 中，仅为该 `.mm` 文件设置 `-std=gnu++14`，
+同时兼容原文件的 `typeof` 写法。Xcode 文件类型应为 Objective-C++。
+
+柠檬小月的基线为 RN 0.79.6 / Reanimated 3.17.5，使用
+`RCTDefaultReactNativeFactoryDelegate`、`RCTReactNativeFactory` 和 `RCTAppDependencyProvider`。
+两项目需按各自 RN/Reanimated 版本的原生初始化路径接入。
+
+##### 验证范围
+
+重新构建 Debug 应用并覆盖安装，确认能进入业务主页，再操作真实业务弹窗中的日期、时间和列表滚轮。
+检查首帧选中项、滚动后的回调、确认取值、取消不保存以及重新打开时的受控值。
+
+2026-12-05 在 iPhone 16 / iOS 18.5 Simulator 的点点 Debug 应用中完成业务入口验证。
+x86_64 和 arm64 Debug 编译通过，交互验证使用当前已正常运行的模拟器应用。
+
+| 入口 | 实际操作与结果 |
+| --- | --- |
+| 首页日期弹窗 `DatePicker` / `SelectDateDialog` | 初始 2026-09-05。月份改为 10 后取消，重开仍为 9 月 5 日。连续切月后确认 2026-03-05，首页正确切换至 3 月 5 日 |
+| 日历语言 `ListSelector` / `ListSelectDialog` | 英文滑到中文后确认，设置页和重开选中值均为中文。改回英文后取消，保存值仍为中文。最后恢复英文 |
+| 提醒时间 `TimePicker` / `SelectTimeDialog` | 初始 21:00。分钟 00→59、小时 21→22 后确认，保存为 22:59。59→00 后取消，保存值保持 22:59。最后恢复 21:00 |
+
+时间弹窗复测发现宿主已有的草稿状态问题。无参 `show()` 优先沿用内部 `state.date`，
+使取消后重新打开仍显示未保存的值。点点将该入口的初始值改为
+`date || this.props.date || this.state.date || new Date()`，保留显式参数的优先级，
+并在无参打开时优先使用调用方当前保存值。修复后复测取消并重开，正确恢复 22:59。
+
+本轮日期、时间、列表操作期间，RN 错误日志未再出现上述 Reanimated 初始化异常。
+此记录覆盖上述业务弹窗，其他日期边界、独立组合面板、iOS 真机及 Release 需分别记录验证结果。
+
 ## 4. Gradle 配置缓存兼容
 
 本节仅适用于开启 `org.gradle.configuration-cache=true` 且出现以下错误的 Reanimated 3 宿主：
