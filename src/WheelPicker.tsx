@@ -38,21 +38,19 @@ function WheelPicker<T extends WheelValue>(props: WheelPickerProps<T>, ref: Reac
   }
 
   const dataKey = useMemo(() => {
-    const values = new Set<WheelValue>();
+    const values: WheelValue[] = [];
     for (const item of data) {
       if ((typeof item.value !== 'string' && typeof item.value !== 'number') || (typeof item.value === 'number' && !Number.isFinite(item.value))) {
         throw new Error('WheelPicker: values must be strings or finite numbers.');
       }
-      if (values.has(item.value)) {
-        throw new Error(`WheelPicker: duplicate value ${JSON.stringify(item.value)}.`);
-      }
-      values.add(item.value);
+      values.push(item.value);
     }
-    return JSON.stringify([...values]);
+    return JSON.stringify(values);
   }, [data]);
 
   const selectedValue = value === undefined ? internalValue : value;
-  let selectedIndex = data.findIndex(item => item.value === selectedValue);
+  let selectedIndex = data[previousIndex.current] && data[previousIndex.current].value === selectedValue
+    ? previousIndex.current : data.findIndex(item => item.value === selectedValue);
   const hasSelectedValue = selectedIndex >= 0;
   if (selectedIndex < 0) {
     selectedIndex = Math.max(0, Math.min(previousIndex.current, data.length - 1));
@@ -70,7 +68,6 @@ function WheelPicker<T extends WheelValue>(props: WheelPickerProps<T>, ref: Reac
   }
 
   function onChange(item: WheelItem<T>, index: number) {
-    rememberSelection(item, index);
     props.onValueChange?.(item.value, index);
   }
 
@@ -82,6 +79,7 @@ function WheelPicker<T extends WheelValue>(props: WheelPickerProps<T>, ref: Reac
       itemHeight={itemHeight}
       height={height}
       selectedIndex={selectedIndex}
+      onSelection={rememberSelection}
       onChange={onChange}
     />
   );

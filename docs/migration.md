@@ -35,7 +35,7 @@ RN 0.63 的 React 16.13 没有 `react/jsx-runtime`。库的构建产物使用经
 
 | 旧属性/事件 | 库接口 | 注意事项 |
 | --- | --- | --- |
-| 字符串 `data` | `{value, label}[]` | 重复标签允许；value 必须唯一且为字符串或有限数字 |
+| 字符串 `data` | `{value, label}[]` | 重复标签和 value 均允许；value 为字符串或有限数字，同值切换的回调仍去重 |
 | `initPosition` | `value={data[index]?.value}` | 后续外部修改也应更新受控 value |
 | `selectedValue` | `value` | 不要把 `0`、空字符串或负数当成未选择 |
 | `onItemSelected(index)` | `onValueChange(value, index)` | 包装层转换下标即可 |

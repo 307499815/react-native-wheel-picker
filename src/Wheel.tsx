@@ -10,6 +10,7 @@ interface WheelProps<T extends WheelValue> extends WheelPickerProps<T> {
   itemHeight: number;
   height: number;
   selectedIndex: number;
+  onSelection: (item: WheelItem<T>, index: number) => void;
   onChange: (item: WheelItem<T>, index: number) => void;
 }
 
@@ -112,12 +113,16 @@ function Wheel<T extends WheelValue>(props: WheelProps<T>, ref: React.ForwardedR
     const index = dataIndex(logicalIndex, callbacks.current.data.length);
     const item = callbacks.current.data[index];
     setCurrentIndex(index);
+    // Remember physical selection even when an equal value suppresses the public callback.
+    if (item) {
+      selectionEcho.current = item.value;
+      callbacks.current.onSelection(item, index);
+    }
     if (requestId && request?.id === requestId) {
       pending.current = null;
       try {
         if (item) {
           lastNotified.current = item.value;
-          selectionEcho.current = item.value;
           callbacks.current.onChange(item, index);
         }
         request.resolve();
@@ -128,7 +133,6 @@ function Wheel<T extends WheelValue>(props: WheelProps<T>, ref: React.ForwardedR
     }
     if (item && lastNotified.current !== item.value) {
       lastNotified.current = item.value;
-      selectionEcho.current = item.value;
       callbacks.current.onChange(item, index);
     }
   }, []);
